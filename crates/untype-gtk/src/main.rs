@@ -35,23 +35,15 @@ fn main() {
 
     let args = CliArgs::parse();
 
-    // 2. Single-instance D-Bus forwarding for shortcuts / CLI triggers
-    if args.toggle_transcription || args.toggle_post_process || args.cancel || args.show {
+    // 2. Fast-path D-Bus forwarding for CLI shortcut triggers when Untype is already running
+    //    (skips GTK/libadwaita initialization completely for ~3ms toggle latency).
+    if args.toggle_transcription || args.toggle_post_process || args.cancel {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .expect("tokio runtime");
-        let running = rt.block_on(dbus::is_instance_running());
-        if running {
-            let method = if args.cancel {
-                "Cancel"
-            } else if args.toggle_post_process {
-                "TogglePostProcess"
-            } else if args.toggle_transcription {
-                "Toggle"
-            } else {
-                "ShowWindow"
-            };
+        if rt.block_on(dbus::is_instance_running()) {
+            let method = cli_dbus_method(&args);
             if let Err(e) = rt.block_on(dbus::call_running_instance(method)) {
                 eprintln!("Untype D-Bus call failed: {e}");
                 std::process::exit(1);
@@ -77,7 +69,39 @@ fn main() {
         return;
     }
 
-    // 5. Initialize core engine, SQLite history, D-Bus server, and SIGUSR2 handler
+    // 5. Atomic single-instance ownership via GApplication (`dev.untype.Untype` on D-Bus).
+    //    Calling `app.register()` BEFORE `UntypeCore::init()` guarantees that at most one
+    //    process ever initializes managers, claims `dev.untype.Dictation`, or spawns a tray icon.
+    let app = adw::Application::builder()
+        .application_id(APP_ID)
+        .build();
+
+    if let Err(e) = app.register(gio::Cancellable::NONE) {
+        eprintln!("Failed to register Untype application instance: {e}");
+        std::process::exit(1);
+    }
+
+    if app.is_remote() {
+        // Another primary instance is already running.
+        if args.toggle_transcription || args.toggle_post_process || args.cancel {
+            // Primary may still be mid-startup initializing `dev.untype.Dictation`; retry briefly.
+            let method = cli_dbus_method(&args);
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("tokio runtime");
+            if let Err(e) = rt.block_on(call_running_with_retry(method)) {
+                eprintln!("Untype D-Bus call failed: {e}");
+                std::process::exit(1);
+            }
+        } else if !args.start_hidden || args.show {
+            // Focus/show the existing primary window via standard GApplication activation.
+            app.activate();
+        }
+        return;
+    }
+
+    // 6. Primary instance only: initialize core engine, SQLite, D-Bus server, and SIGUSR2 handler
     let core = match UntypeCore::init() {
         Ok(c) => c,
         Err(e) => {
@@ -101,12 +125,6 @@ fn main() {
         }
     }
 
-    // 6. Launch GTK4 + libadwaita application
-    let app = adw::Application::builder()
-        .application_id(APP_ID)
-        .flags(gio::ApplicationFlags::NON_UNIQUE)
-        .build();
-
     let args_rc = Rc::new(args);
     let main_win: Rc<RefCell<Option<MainWindow>>> = Rc::new(RefCell::new(None));
     let tray_holder: Rc<RefCell<Option<TrayController>>> = Rc::new(RefCell::new(None));
@@ -129,18 +147,19 @@ fn main() {
         let hold_c = hold_guard.clone();
 
         app.connect_activate(move |app| {
-            // Load app CSS once
+            // Subsequent remote `activate` calls simply raise the existing window.
+            if let Some(ref existing) = *main_win_c.borrow() {
+                existing.window.set_visible(true);
+                existing.window.present();
+                return;
+            }
+
+            // Load app CSS once on initial startup
             load_css();
 
             // Hold application alive when the window is closed to tray/background
             if hold_c.borrow().is_none() {
                 *hold_c.borrow_mut() = Some(app.hold());
-            }
-
-            if let Some(ref existing) = *main_win_c.borrow() {
-                existing.window.set_visible(true);
-                existing.window.present();
-                return;
             }
 
             // Spawn ksni StatusNotifierItem tray unless disabled
@@ -203,6 +222,32 @@ fn main() {
     // Pass empty argv to GTK because clap already parsed our CLI flags
     let exit_code = app.run_with_args::<&str>(&[]);
     std::process::exit(exit_code.into());
+}
+
+fn cli_dbus_method(args: &CliArgs) -> &'static str {
+    if args.cancel {
+        "Cancel"
+    } else if args.toggle_post_process {
+        "TogglePostProcess"
+    } else if args.toggle_transcription {
+        "Toggle"
+    } else {
+        "ShowWindow"
+    }
+}
+
+async fn call_running_with_retry(method: &str) -> Result<(), String> {
+    let mut last_err = String::new();
+    for _ in 0..40 {
+        match dbus::call_running_instance(method).await {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                last_err = e;
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        }
+    }
+    Err(last_err)
 }
 
 fn spawn_layer_shell_hud() -> Option<std::process::Child> {
