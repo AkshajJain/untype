@@ -1,0 +1,8 @@
+/target/
+/references/
+/transcribe-libs/
+/crates/*/transcribe-libs/
+/build/
+*.swp
+*.swo
+.DS_Store

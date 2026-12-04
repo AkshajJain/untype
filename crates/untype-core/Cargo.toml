@@ -1,0 +1,54 @@
+[package]
+name = "untype-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "UI-free offline speech-to-text backend, storage, IBus/clipboard injection, and D-Bus dictation server"
+
+[features]
+default = ["vulkan"]
+vulkan = ["transcribe-cpp/vulkan"]
+
+[dependencies]
+anyhow = "1.0.95"
+arboard = { version = "3.6.1", default-features = false }
+async-channel = "2"
+async-trait = "0.1"
+chrono = "0.4"
+clap = { version = "4", features = ["derive"] }
+earshot = "1.2.2"
+enigo = "0.6.1"
+env_filter = "0.1.0"
+futures-util = "0.3"
+handy-recorder = "0.1.1"
+hf-hub = { git = "https://github.com/cjpais/hf-hub", branch = "cancellable-downloads", features = ["tokio"] }
+hound = "3.5.1"
+isolang = "2"
+libc = "0.2"
+log = "0.4.25"
+natural = "0.5.0"
+once_cell = "1"
+regex = "1"
+reqwest = { version = "0.12", features = ["json", "stream", "gzip", "brotli", "deflate"] }
+rodio = { version = "0.23.0", default-features = false, features = ["playback", "wav", "flac", "mp3", "vorbis"] }
+rubato = "5"
+rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite_migration = "2.3"
+rustfft = "6.4.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+signal-hook = "0.3"
+strsim = "0.11.0"
+symphonia = { version = "0.5.5", features = ["aac", "alac", "isomp4", "mp3", "aiff"] }
+symphonia-adapter-libopus = "0.2.9"
+sys-locale = "0.3"
+thiserror = "2"
+tokio = { version = "1.43.0", features = ["rt-multi-thread", "sync", "time", "macros", "process", "net", "io-util"] }
+transcribe-cpp = { version = "0.5.0", default-features = false, features = ["serde", "dynamic-backends"] }
+whatlang = "0.16"
+zbus = "5"
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1.43.0", features = ["test-util"] }

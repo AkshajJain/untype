@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>dev.untype.Untype</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>AGPL-3.0-or-later</project_license>
+  <name>Untype</name>
+  <summary>Offline speech-to-text dictation for GNOME</summary>
+  <description>
+    <p>Untype is a native GTK4 and libadwaita offline speech-to-text application built for GNOME Wayland.</p>
+    <p>Press a shortcut, speak naturally, and your words are inserted directly into the focused application using local Whisper, Parakeet, and streaming ASR models.</p>
+  </description>
+  <launchable type="desktop-id">dev.untype.Untype.desktop</launchable>
+  <content_rating type="oars-1.1" />
+</component>

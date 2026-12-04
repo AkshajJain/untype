@@ -1,0 +1,58 @@
+# Maintainer: Akshaj <untype@untype.dev>
+pkgname=untype
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Native GNOME/libadwaita offline speech-to-text dictation app"
+arch=('x86_64' 'aarch64')
+url="https://github.com/untype/untype"
+license=('AGPL-3.0-or-later')
+depends=(
+  'gtk4'
+  'libadwaita'
+  'gtk4-layer-shell'
+  'alsa-lib'
+  'vulkan-icd-loader'
+  'openssl'
+)
+optdepends=(
+  'ibus: native zero-clipboard GNOME Wayland text injection (default)'
+  'wl-clipboard: Wayland clipboard fallback'
+  'ydotool: Wayland keystroke fallback for Electron/XWayland apps'
+  'dotool: alternative Wayland keystroke fallback'
+  'wtype: direct typing on wlroots Wayland compositors'
+)
+makedepends=(
+  'rust'
+  'cargo'
+  'cmake'
+  'clang'
+  'pkgconf'
+  'vulkan-headers'
+  'shaderc'
+  'spirv-headers'
+  'glslang'
+)
+source=()
+sha256sums=()
+
+build() {
+  cd "$startdir/../.."
+  cargo build --workspace --release --locked
+}
+
+package() {
+  cd "$startdir/../.."
+  install -Dm755 target/release/untype "$pkgdir/usr/bin/untype"
+  install -Dm755 target/release/untype-hud "$pkgdir/usr/bin/untype-hud"
+  install -dm755 "$pkgdir/usr/lib/untype"
+  cp -a crates/untype-core/transcribe-libs/* "$pkgdir/usr/lib/untype/"
+  install -dm755 "$pkgdir/usr/share/untype/models" "$pkgdir/usr/share/untype/sounds"
+  cp -a data/models/* "$pkgdir/usr/share/untype/models/"
+  cp -a data/sounds/* "$pkgdir/usr/share/untype/sounds/"
+  install -Dm644 data/dev.untype.Untype.desktop "$pkgdir/usr/share/applications/dev.untype.Untype.desktop"
+  install -Dm644 data/dev.untype.Untype.metainfo.xml "$pkgdir/usr/share/metainfo/dev.untype.Untype.metainfo.xml"
+  install -Dm644 data/icons/hicolor/scalable/apps/dev.untype.Untype.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/dev.untype.Untype.svg"
+  install -dm755 "$pkgdir/usr/share/gnome-shell/extensions/untype-shell@untype.dev"
+  cp -a extensions/untype-shell/*.js extensions/untype-shell/metadata.json \
+    "$pkgdir/usr/share/gnome-shell/extensions/untype-shell@untype.dev/"
+}

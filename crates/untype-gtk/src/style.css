@@ -1,0 +1,52 @@
+/* Minimal GNOME-HIG-aligned styling; relies on libadwaita tokens for theme & accent. */
+
+.untype-kpi-card {
+  padding: 14px 16px;
+}
+
+.untype-badge {
+  font-size: 0.78em;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background-color: alpha(currentColor, 0.10);
+}
+
+.untype-badge-accent {
+  background-color: alpha(@accent_bg_color, 0.18);
+  color: @accent_color;
+}
+
+.untype-badge-ok {
+  background-color: alpha(@success_bg_color, 0.18);
+  color: @success_color;
+}
+
+.untype-badge-warn {
+  background-color: alpha(@warning_bg_color, 0.18);
+  color: @warning_color;
+}
+
+.untype-badge-err {
+  background-color: alpha(@error_bg_color, 0.18);
+  color: @error_color;
+}
+
+.untype-keycap {
+  font-family: monospace;
+  font-size: 0.85em;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background-color: alpha(currentColor, 0.08);
+  border: 1px solid alpha(currentColor, 0.14);
+}
+
+.untype-sidebar-footer {
+  padding: 10px 12px 12px 12px;
+  border-top: 1px solid @borders;
+}
+
+.untype-log-view {
+  font-family: monospace;
+  font-size: 0.85em;
+}

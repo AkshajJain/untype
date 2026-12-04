@@ -1,0 +1,27 @@
+[package]
+name = "untype-hud"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Lean standalone GTK4 focus-safe dictation overlay for Untype"
+
+[[bin]]
+name = "untype-hud"
+path = "src/main.rs"
+
+[features]
+default = ["layer-shell"]
+layer-shell = ["dep:gtk4-layer-shell"]
+
+[dependencies]
+async-channel = "2"
+futures-util = "0.3"
+gtk4 = { version = "0.10", features = ["v4_14"] }
+gtk4-layer-shell = { version = "0.7", optional = true }
+libadwaita = { version = "0.8", features = ["v1_6"] }
+libc = "0.2"
+log = "0.4.25"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1.43.0", features = ["rt", "sync", "time", "macros"] }
+zbus = "5"

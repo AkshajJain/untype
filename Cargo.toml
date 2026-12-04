@@ -1,0 +1,26 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/untype-core",
+    "crates/untype-gtk",
+    "crates/untype-hud",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+description = "Native GNOME/libadwaita offline speech-to-text dictation app"
+
+[profile.dev]
+incremental = true
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+panic = "unwind"

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=Untype
+Comment=Offline speech-to-text dictation for GNOME
+Exec=untype
+Icon=dev.untype.Untype
+Terminal=false
+Type=Application
+Categories=AudioVideo;Audio;Utility;Accessibility;
+Keywords=speech;dictation;voice;whisper;transcribe;stt;
+StartupNotify=true
+StartupWMClass=dev.untype.Untype
