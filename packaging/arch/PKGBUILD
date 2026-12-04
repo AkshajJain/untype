@@ -4,7 +4,7 @@ pkgver=0.1.0
 pkgrel=1
 pkgdesc="Native GNOME/libadwaita offline speech-to-text dictation app"
 arch=('x86_64' 'aarch64')
-url="https://github.com/untype/untype"
+url="https://github.com/AkshajJain/untype"
 license=('AGPL-3.0-or-later')
 depends=(
   'gtk4'
