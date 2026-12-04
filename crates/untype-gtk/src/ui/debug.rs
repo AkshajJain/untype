@@ -11,17 +11,15 @@ use untype_core::logging::{self, LogEntry};
 use untype_core::paths;
 use untype_core::settings::LogLevel;
 
-use crate::ui::UiContext;
+use crate::ui::{UiContext, WidePage};
 
 pub struct DebugPage {
-    pub widget: adw::PreferencesPage,
+    pub widget: gtk::ScrolledWindow,
 }
 
 impl DebugPage {
     pub fn new(ctx: &UiContext, on_open_onboarding: Rc<dyn Fn()>) -> Self {
-        let page = adw::PreferencesPage::new();
-        page.set_title("Debug");
-        page.set_icon_name(Some("utilities-terminal-symbolic"));
+        let page = WidePage::new();
 
         let s = ctx.core.settings();
 
@@ -230,7 +228,7 @@ impl DebugPage {
         tools_group.add(&onboard_row);
         page.add(&tools_group);
 
-        Self { widget: page }
+        Self { widget: page.widget }
     }
 }
 

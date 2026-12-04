@@ -175,33 +175,26 @@ pub fn present_onboarding(ctx: &UiContext) {
         desk_group.add(&ext_row);
     }
 
-    if shortcut::gnome_shortcuts_supported() {
-        let cur = shortcut::read_gnome_binding(false).unwrap_or_else(|| "<Super><Alt>d".into());
-        let sc_row = adw::EntryRow::builder()
-            .title("GNOME toggle shortcut")
-            .text(&cur)
-            .show_apply_button(true)
-            .build();
-        let c = ctx.core.clone();
-        sc_row.connect_apply(move |r| {
-            let val = r.text().trim().to_string();
-            if shortcut::set_gnome_binding(&val, false).is_ok() {
-                c.update_settings(|s| {
-                    if let Some(b) = s.bindings.get_mut("transcribe") {
-                        b.current_binding = val.clone();
-                    }
-                });
-            }
+    let cmd = shortcut::toggle_command_string(false);
+    let cmd_row = adw::ActionRow::builder()
+        .title("Bind this command in Keyboard Settings")
+        .subtitle(&cmd)
+        .subtitle_selectable(true)
+        .build();
+    let copy_btn = gtk::Button::builder()
+        .icon_name("edit-copy-symbolic")
+        .tooltip_text("Copy command")
+        .valign(gtk::Align::Center)
+        .css_classes(["flat"])
+        .build();
+    {
+        let cmd_copy = cmd.clone();
+        copy_btn.connect_clicked(move |btn| {
+            btn.clipboard().set_text(&cmd_copy);
         });
-        desk_group.add(&sc_row);
-    } else {
-        let cmd = shortcut::toggle_command_string(false);
-        let cmd_row = adw::ActionRow::builder()
-            .title("Bind this command in your desktop shortcuts")
-            .subtitle(&cmd)
-            .build();
-        desk_group.add(&cmd_row);
     }
+    cmd_row.add_suffix(&copy_btn);
+    desk_group.add(&cmd_row);
     step2.add(&desk_group);
     stack.add_named(&step2, Some("step2"));
 

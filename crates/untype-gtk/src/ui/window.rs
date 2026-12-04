@@ -91,8 +91,8 @@ impl MainWindow {
         let window = adw::ApplicationWindow::builder()
             .application(app)
             .title("Untype")
-            .default_width(880)
-            .default_height(640)
+            .default_width(980)
+            .default_height(660)
             .width_request(360)
             .height_request(420)
             .build();

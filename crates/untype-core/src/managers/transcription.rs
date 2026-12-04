@@ -110,6 +110,11 @@ pub struct StreamPhaseEvent {
 
 impl Event for StreamPhaseEvent {
     const NAME: &'static str = "stream-phase";
+
+    fn emit(&self, app: &AppHandle) -> Result<(), crate::context::ContextError> {
+        crate::overlay::update_stream_phase(app, self.phase, self.kind);
+        app.emit(Self::NAME, self)
+    }
 }
 
 /// Commands sent to the streaming worker thread. Audio frames and the finalize

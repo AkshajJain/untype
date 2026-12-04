@@ -211,27 +211,14 @@ fn check_gnome_extension() -> DiagnosticItem {
 }
 
 fn check_shortcut() -> DiagnosticItem {
-    if let Some(binding) = shortcut::read_gnome_binding(false) {
-        DiagnosticItem {
-            id: "shortcut".into(),
-            label: "Global Shortcut".into(),
-            status: CheckStatus::Ok,
-            detail: format!("GNOME custom shortcut bound to {binding}"),
-        }
-    } else if shortcut::gnome_shortcuts_supported() {
-        DiagnosticItem {
-            id: "shortcut".into(),
-            label: "Global Shortcut".into(),
-            status: CheckStatus::Warning,
-            detail: "Not bound in GNOME Keyboard Settings yet".into(),
-        }
-    } else {
-        DiagnosticItem {
-            id: "shortcut".into(),
-            label: "Global Shortcut".into(),
-            status: CheckStatus::Info,
-            detail: format!("Bind `{}` in your desktop settings", shortcut::toggle_command_string(false)),
-        }
+    DiagnosticItem {
+        id: "shortcut".into(),
+        label: "Global Shortcut".into(),
+        status: CheckStatus::Info,
+        detail: format!(
+            "Bind `{}` in GNOME Settings → Keyboard → Custom Shortcuts",
+            shortcut::toggle_command_string(false)
+        ),
     }
 }
 

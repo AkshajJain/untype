@@ -3,28 +3,29 @@
 //! History retention, and Experimental toggles.
 
 use gtk4 as gtk;
+use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
+use std::cell::RefCell;
 use std::rc::Rc;
 use untype_core::autostart;
+use untype_core::managers::transcription;
 use untype_core::settings::{
     AutoSubmitKey, ClipboardHandling, LanguageDetectionMode, ModelUnloadTimeout, OverlayPosition,
     OverlayStyle, PasteMethod, RecordingRetentionPeriod, TextReplacement, Theme,
     TranscribeAcceleratorSetting, TypingTool, VadBackend,
 };
 
-use crate::ui::{apply_theme, UiContext};
+use crate::ui::{apply_theme, make_combo_row, UiContext, WidePage};
 
 pub struct AdvancedPage {
-    pub widget: adw::PreferencesPage,
+    pub widget: gtk::ScrolledWindow,
 }
 
 impl AdvancedPage {
     pub fn new(ctx: &UiContext) -> Self {
-        let page = adw::PreferencesPage::new();
-        page.set_title("Advanced");
-        page.set_icon_name(Some("preferences-system-symbolic"));
+        let page = WidePage::new();
 
         let s = ctx.core.settings();
 
@@ -75,15 +76,11 @@ impl AdvancedPage {
         app_group.add(&tray_row);
 
         let ov_styles = [OverlayStyle::Live, OverlayStyle::Minimal, OverlayStyle::None];
-        let ov_style_row = adw::ComboRow::builder()
-            .title("Overlay style")
-            .subtitle("Floating recording indicator on top of other windows")
-            .model(&gtk::StringList::new(&[
-                "Live transcript",
-                "Minimal pill",
-                "Hidden",
-            ]))
-            .build();
+        let ov_style_row = make_combo_row(
+            "Overlay style",
+            Some("Floating recording indicator on top of other windows"),
+            &["Live transcript", "Minimal pill", "Hidden"],
+        );
         ov_style_row.set_selected(
             ov_styles
                 .iter()
@@ -97,10 +94,7 @@ impl AdvancedPage {
         });
         app_group.add(&ov_style_row);
 
-        let ov_pos_row = adw::ComboRow::builder()
-            .title("Overlay position")
-            .model(&gtk::StringList::new(&["Bottom", "Top"]))
-            .build();
+        let ov_pos_row = make_combo_row("Overlay position", None, &["Bottom", "Top"]);
         ov_pos_row.set_selected(if s.overlay_position == OverlayPosition::Top {
             1
         } else {
@@ -128,11 +122,11 @@ impl AdvancedPage {
             (ModelUnloadTimeout::Hour1, "After 1 hour"),
         ];
         let timeout_labels: Vec<&str> = timeouts.iter().map(|(_, l)| *l).collect();
-        let unload_row = adw::ComboRow::builder()
-            .title("Unload model when idle")
-            .subtitle("Free RAM/VRAM after a period without dictation")
-            .model(&gtk::StringList::new(&timeout_labels))
-            .build();
+        let unload_row = make_combo_row(
+            "Unload model when idle",
+            Some("Free RAM/VRAM after a period without dictation"),
+            &timeout_labels,
+        );
         unload_row.set_selected(
             timeouts
                 .iter()
@@ -149,10 +143,7 @@ impl AdvancedPage {
         });
         app_group.add(&unload_row);
 
-        let theme_row = adw::ComboRow::builder()
-            .title("Appearance")
-            .model(&gtk::StringList::new(&["Follow system", "Light", "Dark"]))
-            .build();
+        let theme_row = make_combo_row("Appearance", None, &["Follow system", "Light", "Dark"]);
         theme_row.set_selected(match s.theme {
             Theme::System => 0,
             Theme::Light => 1,
@@ -210,10 +201,7 @@ impl AdvancedPage {
             (PasteMethod::None, "Clipboard only (no automatic paste)"),
         ];
         let pm_labels: Vec<&str> = paste_methods.iter().map(|(_, l)| *l).collect();
-        let pm_row = adw::ComboRow::builder()
-            .title("Paste method")
-            .model(&gtk::StringList::new(&pm_labels))
-            .build();
+        let pm_row = make_combo_row("Paste method", None, &pm_labels);
         pm_row.set_selected(
             paste_methods
                 .iter()
@@ -260,10 +248,7 @@ impl AdvancedPage {
             (PasteMethod::Direct, "Direct typing"),
         ];
         let fb_labels: Vec<&str> = fb_methods.iter().map(|(_, l)| *l).collect();
-        let fb_row = adw::ComboRow::builder()
-            .title("IBus fallback method")
-            .model(&gtk::StringList::new(&fb_labels))
-            .build();
+        let fb_row = make_combo_row("IBus fallback method", None, &fb_labels);
         fb_row.set_selected(
             fb_methods
                 .iter()
@@ -289,10 +274,7 @@ impl AdvancedPage {
             (TypingTool::Xdotool, "xdotool (X11)"),
         ];
         let tool_labels: Vec<&str> = tools.iter().map(|(_, l)| *l).collect();
-        let tool_row = adw::ComboRow::builder()
-            .title("Keystroke / typing tool")
-            .model(&gtk::StringList::new(&tool_labels))
-            .build();
+        let tool_row = make_combo_row("Keystroke / typing tool", None, &tool_labels);
         tool_row.set_selected(
             tools
                 .iter()
@@ -309,13 +291,14 @@ impl AdvancedPage {
         });
         inject_group.add(&tool_row);
 
-        let clip_row = adw::ComboRow::builder()
-            .title("Clipboard handling")
-            .model(&gtk::StringList::new(&[
+        let clip_row = make_combo_row(
+            "Clipboard handling",
+            None,
+            &[
                 "Preserve previous clipboard",
                 "Leave transcript in clipboard",
-            ]))
-            .build();
+            ],
+        );
         clip_row.set_selected(if s.clipboard_handling == ClipboardHandling::CopyToClipboard {
             1
         } else {
@@ -349,10 +332,7 @@ impl AdvancedPage {
             (AutoSubmitKey::CtrlEnter, "Ctrl+Enter"),
         ];
         let sk_labels: Vec<&str> = submit_keys.iter().map(|(_, l)| *l).collect();
-        let sk_row = adw::ComboRow::builder()
-            .title("Auto-submit key")
-            .model(&gtk::StringList::new(&sk_labels))
-            .build();
+        let sk_row = make_combo_row("Auto-submit key", None, &sk_labels);
         sk_row.set_selected(if s.auto_submit_key == AutoSubmitKey::CtrlEnter {
             1
         } else {
@@ -380,10 +360,12 @@ impl AdvancedPage {
         inject_group.add(&script_row);
         page.add(&inject_group);
 
-        // ── 3. Transcription Tuning ─────────────────────────────────────────
+        // ── 3. Transcription Tuning & Hardware Accelerator ──────────────────
         let tr_group = adw::PreferencesGroup::builder()
             .title("Transcription")
             .build();
+
+        tr_group.add(&build_accelerator_row(ctx));
 
         let vad_row = adw::SwitchRow::builder()
             .title("Voice activity detection (VAD)")
@@ -466,10 +448,7 @@ impl AdvancedPage {
             (RecordingRetentionPeriod::Never, "Keep forever"),
         ];
         let ret_labels: Vec<&str> = retentions.iter().map(|(_, l)| *l).collect();
-        let ret_row = adw::ComboRow::builder()
-            .title("Recording retention")
-            .model(&gtk::StringList::new(&ret_labels))
-            .build();
+        let ret_row = make_combo_row("Recording retention", None, &ret_labels);
         ret_row.set_selected(
             retentions
                 .iter()
@@ -504,36 +483,11 @@ impl AdvancedPage {
         }
         exp_group.add(&pp_row);
 
-        let accels = [
-            (TranscribeAcceleratorSetting::Auto, "Automatic"),
-            (TranscribeAcceleratorSetting::Gpu, "GPU (Vulkan)"),
-            (TranscribeAcceleratorSetting::Cpu, "CPU only"),
-        ];
-        let accel_labels: Vec<&str> = accels.iter().map(|(_, l)| *l).collect();
-        let accel_row = adw::ComboRow::builder()
-            .title("Compute accelerator")
-            .model(&gtk::StringList::new(&accel_labels))
-            .build();
-        accel_row.set_selected(
-            accels
-                .iter()
-                .position(|(a, _)| *a == s.transcribe_accelerator)
-                .unwrap_or(0) as u32,
+        let vad_backend_row = make_combo_row(
+            "VAD engine",
+            None,
+            &["Silero (GGUF)", "Earshot (WebRTC)"],
         );
-        let c = ctx.core.clone();
-        accel_row.connect_selected_notify(move |r| {
-            let val = accels
-                .get(r.selected() as usize)
-                .map(|(a, _)| *a)
-                .unwrap_or(TranscribeAcceleratorSetting::Auto);
-            c.update_settings(|cfg| cfg.transcribe_accelerator = val);
-        });
-        exp_group.add(&accel_row);
-
-        let vad_backend_row = adw::ComboRow::builder()
-            .title("VAD engine")
-            .model(&gtk::StringList::new(&["Silero (GGUF)", "Earshot (WebRTC)"]))
-            .build();
         vad_backend_row.set_selected(if s.vad_backend == VadBackend::Earshot {
             1
         } else {
@@ -550,10 +504,7 @@ impl AdvancedPage {
         });
         exp_group.add(&vad_backend_row);
 
-        let ld_row = adw::ComboRow::builder()
-            .title("Spoken language detection")
-            .model(&gtk::StringList::new(&["When needed", "Always"]))
-            .build();
+        let ld_row = make_combo_row("Spoken language detection", None, &["When needed", "Always"]);
         ld_row.set_selected(if s.language_detection == LanguageDetectionMode::Always {
             1
         } else {
@@ -571,8 +522,139 @@ impl AdvancedPage {
         exp_group.add(&ld_row);
         page.add(&exp_group);
 
-        Self { widget: page }
+        Self { widget: page.widget }
     }
+}
+
+#[derive(Clone, Debug)]
+struct AcceleratorChoice {
+    label: String,
+    accelerator: TranscribeAcceleratorSetting,
+    gpu_device: Option<String>,
+}
+
+/// Hardware accelerator selector matching Handy's `AccelerationSelector`:
+/// lists Auto, each detected Vulkan/GPU device with VRAM (e.g. Radeon 780M,
+/// RTX 4060), and CPU, and reloads the active model when changed.
+fn build_accelerator_row(ctx: &UiContext) -> adw::ComboRow {
+    let row = make_combo_row(
+        "Hardware accelerator",
+        Some("Device used by transcribe-cpp for offline inference"),
+        &["Detecting compute devices…"],
+    );
+    row.set_sensitive(false);
+
+    let choices: Rc<RefCell<Vec<AcceleratorChoice>>> = Rc::new(RefCell::new(Vec::new()));
+    let syncing = Rc::new(RefCell::new(true));
+
+    // Probe transcribe-cpp worker off the GTK main thread so startup stays instant
+    let (tx, rx) = async_channel::bounded::<transcription::AvailableAccelerators>(1);
+    let tm_probe = ctx.core.transcription_manager.clone();
+    std::thread::spawn(move || {
+        let avail = transcription::get_available_accelerators(&tm_probe);
+        let _ = tx.send_blocking(avail);
+    });
+
+    {
+        let row_c = row.clone();
+        let choices_c = choices.clone();
+        let syncing_c = syncing.clone();
+        let core_c = ctx.core.clone();
+
+        glib::spawn_future_local(async move {
+            let Ok(avail) = rx.recv().await else {
+                return;
+            };
+            let mut opts = Vec::new();
+            if avail.transcribe.iter().any(|a| a == "auto") {
+                opts.push(AcceleratorChoice {
+                    label: "Auto".to_string(),
+                    accelerator: TranscribeAcceleratorSetting::Auto,
+                    gpu_device: None,
+                });
+            }
+            if avail.transcribe.iter().any(|a| a == "gpu") {
+                for dev in avail.gpu_devices {
+                    let label = if dev.total_vram_mb >= 1024 {
+                        format!(
+                            "{} ({:.1} GB)",
+                            dev.name,
+                            dev.total_vram_mb as f64 / 1024.0
+                        )
+                    } else if dev.total_vram_mb > 0 {
+                        format!("{} ({} MB)", dev.name, dev.total_vram_mb)
+                    } else {
+                        dev.name
+                    };
+                    opts.push(AcceleratorChoice {
+                        label,
+                        accelerator: TranscribeAcceleratorSetting::Gpu,
+                        gpu_device: Some(dev.id),
+                    });
+                }
+            }
+            if avail.transcribe.iter().any(|a| a == "cpu") {
+                opts.push(AcceleratorChoice {
+                    label: "CPU".to_string(),
+                    accelerator: TranscribeAcceleratorSetting::Cpu,
+                    gpu_device: None,
+                });
+            }
+            if opts.is_empty() {
+                opts.push(AcceleratorChoice {
+                    label: "Auto".to_string(),
+                    accelerator: TranscribeAcceleratorSetting::Auto,
+                    gpu_device: None,
+                });
+            }
+
+            let cfg = core_c.settings();
+            let sel_idx = opts
+                .iter()
+                .position(|o| {
+                    o.accelerator == cfg.transcribe_accelerator && o.gpu_device == cfg.transcribe_gpu_device
+                })
+                .unwrap_or(0) as u32;
+
+            let labels: Vec<&str> = opts.iter().map(|o| o.label.as_str()).collect();
+            let model = gtk::StringList::new(&labels);
+            *syncing_c.borrow_mut() = true;
+            *choices_c.borrow_mut() = opts;
+            row_c.set_model(Some(&model));
+            row_c.set_selected(sel_idx);
+            row_c.set_sensitive(true);
+            *syncing_c.borrow_mut() = false;
+        });
+    }
+
+    {
+        let ctx_sel = ctx.clone();
+        let choices_c = choices.clone();
+        let syncing_c = syncing.clone();
+        row.connect_selected_notify(move |r| {
+            if *syncing_c.borrow() {
+                return;
+            }
+            let Some(choice) = choices_c.borrow().get(r.selected() as usize).cloned() else {
+                return;
+            };
+            ctx_sel.core.update_settings(|cfg| {
+                cfg.transcribe_gpu_device = choice.gpu_device.clone();
+                cfg.transcribe_accelerator = choice.accelerator;
+            });
+            let tm = ctx_sel.core.transcription_manager.clone();
+            tm.reload_model_on_next_use();
+            std::thread::spawn(move || {
+                if tm.is_model_loaded() {
+                    let _ = tm.unload_model();
+                    tm.initiate_model_load(false);
+                }
+            });
+            ctx_sel.toast(&format!("Accelerator set to {}", choice.label));
+        });
+    }
+
+    row
 }
 
 fn build_custom_words_group(ctx: &UiContext) -> adw::PreferencesGroup {
@@ -581,66 +663,115 @@ fn build_custom_words_group(ctx: &UiContext) -> adw::PreferencesGroup {
         .description("Names, acronyms, and technical terms corrected automatically after transcription.")
         .build();
 
+    let expander = adw::ExpanderRow::builder()
+        .title("Custom words")
+        .build();
+    group.add(&expander);
+
     let add_row = adw::EntryRow::builder()
-        .title("Add custom word")
+        .title("Add words (comma-separated)")
         .show_apply_button(true)
         .build();
-    group.add(&add_row);
+    expander.add_row(&add_row);
 
-    let list_box = gtk::ListBox::builder()
-        .selection_mode(gtk::SelectionMode::None)
-        .css_classes(["boxed-list"])
-        .margin_top(8)
+    let chips_row = adw::PreferencesRow::builder()
+        .activatable(false)
+        .selectable(false)
         .build();
-    group.add(&list_box);
+    let wrap_box = adw::WrapBox::builder()
+        .child_spacing(6)
+        .line_spacing(6)
+        .margin_top(10)
+        .margin_bottom(10)
+        .margin_start(12)
+        .margin_end(12)
+        .build();
+    chips_row.set_child(Some(&wrap_box));
+    expander.add_row(&chips_row);
 
-    let rebuild: Rc<dyn Fn()> = {
+    type RebuildSlot = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
+    let rebuild: RebuildSlot = Rc::new(RefCell::new(None));
+    let rebuild_fn: Rc<dyn Fn()> = {
         let ctx = ctx.clone();
-        let list_box = list_box.clone();
+        let wrap_box = wrap_box.clone();
+        let chips_row = chips_row.clone();
+        let expander = expander.clone();
+        let rebuild_self = rebuild.clone();
+
         Rc::new(move || {
-            while let Some(c) = list_box.first_child() {
-                list_box.remove(&c);
+            while let Some(c) = wrap_box.first_child() {
+                wrap_box.remove(&c);
             }
             let words = ctx.core.settings().custom_words;
-            list_box.set_visible(!words.is_empty());
+            chips_row.set_visible(!words.is_empty());
+
+            if words.is_empty() {
+                expander.set_subtitle("No custom words added");
+            } else {
+                let preview = words.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
+                let suffix = if words.len() > 5 { "…" } else { "" };
+                let unit = if words.len() == 1 { "word" } else { "words" };
+                expander.set_subtitle(&format!("{} {unit} · {preview}{suffix}", words.len()));
+            }
+
             for word in words {
-                let row = adw::ActionRow::builder().title(&word).build();
-                let del = gtk::Button::builder()
-                    .icon_name("user-trash-symbolic")
-                    .tooltip_text("Remove word")
-                    .valign(gtk::Align::Center)
-                    .css_classes(["flat"])
+                let inner = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                inner.append(&gtk::Label::new(Some(&word)));
+                let close = gtk::Image::builder()
+                    .icon_name("window-close-symbolic")
+                    .pixel_size(12)
+                    .css_classes(["dim-label"])
                     .build();
+                inner.append(&close);
+
+                let btn = gtk::Button::builder()
+                    .child(&inner)
+                    .tooltip_text(format!("Remove \"{word}\""))
+                    .css_classes(["pill", "untype-vocab-pill"])
+                    .build();
+
                 let c = ctx.core.clone();
-                let lb = list_box.clone();
-                let row_ref = row.clone();
+                let rb_ref = rebuild_self.clone();
                 let w = word.clone();
-                del.connect_clicked(move |_| {
+                btn.connect_clicked(move |_| {
                     c.update_settings(|cfg| cfg.custom_words.retain(|x| x != &w));
-                    lb.remove(&row_ref);
-                    lb.set_visible(lb.first_child().is_some());
+                    if let Some(ref f) = *rb_ref.borrow() {
+                        f();
+                    }
                 });
-                row.add_suffix(&del);
-                list_box.append(&row);
+                wrap_box.append(&btn);
             }
         })
     };
-    rebuild();
+    *rebuild.borrow_mut() = Some(rebuild_fn.clone());
+    rebuild_fn();
 
     let ctx_a = ctx.clone();
-    let rb = rebuild.clone();
+    let rb = rebuild_fn.clone();
     add_row.connect_apply(move |entry| {
-        let w = entry.text().trim().to_string();
-        if w.is_empty() {
+        let raw = entry.text().to_string();
+        let incoming: Vec<String> = raw
+            .split([',', ';', '\n'])
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && s.len() <= 60)
+            .collect();
+        if incoming.is_empty() {
             return;
         }
+        let mut added = 0usize;
         ctx_a.core.update_settings(|cfg| {
-            if !cfg.custom_words.iter().any(|x| x.eq_ignore_ascii_case(&w)) {
-                cfg.custom_words.push(w);
+            for w in incoming {
+                if !cfg.custom_words.iter().any(|x| x.eq_ignore_ascii_case(&w)) {
+                    cfg.custom_words.push(w);
+                    added += 1;
+                }
             }
         });
         entry.set_text("");
         rb();
+        if added > 1 {
+            ctx_a.toast(&format!("Added {added} custom words"));
+        }
     });
 
     group

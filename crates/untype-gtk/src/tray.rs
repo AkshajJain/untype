@@ -1,5 +1,11 @@
 //! Standard Linux StatusNotifierItem system tray via `ksni`
-//! (works on KDE, Waybar, X11, and GNOME with AppIndicator).
+//! (works on GNOME AppIndicator, KDE Plasma, Waybar, and X11).
+//!
+//! Uses crisp native Adwaita symbolic icons so the tray integrates seamlessly
+//! with the GNOME top bar while clearly distinguishing every state:
+//! - Idle:         `microphone-sensitivity-low-symbolic` (hollow standby mic)
+//! - Listening:    `audio-input-microphone-symbolic` (solid active mic)
+//! - Transcribing: `content-loading-symbolic` (native three-dot indicator)
 
 use ksni::blocking::TrayMethods;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -18,6 +24,14 @@ struct UntypeTray {
     on_quit: Arc<dyn Fn() + Send + Sync>,
 }
 
+fn tray_icon_name(state: TrayIconState) -> &'static str {
+    match state {
+        TrayIconState::Idle => "microphone-sensitivity-low-symbolic",
+        TrayIconState::Recording => "audio-input-microphone-symbolic",
+        TrayIconState::Transcribing => "content-loading-symbolic",
+    }
+}
+
 impl ksni::Tray for UntypeTray {
     fn id(&self) -> String {
         "dev.untype.Untype".to_string()
@@ -26,17 +40,13 @@ impl ksni::Tray for UntypeTray {
     fn title(&self) -> String {
         match self.state {
             TrayIconState::Idle => "Untype".to_string(),
-            TrayIconState::Recording => "Untype — Recording".to_string(),
+            TrayIconState::Recording => "Untype — Listening".to_string(),
             TrayIconState::Transcribing => "Untype — Transcribing".to_string(),
         }
     }
 
     fn icon_name(&self) -> String {
-        match self.state {
-            TrayIconState::Idle => "audio-input-microphone-symbolic".to_string(),
-            TrayIconState::Recording => "media-record-symbolic".to_string(),
-            TrayIconState::Transcribing => "emblem-synchronizing-symbolic".to_string(),
-        }
+        tray_icon_name(self.state).to_string()
     }
 
     fn activate(&mut self, _x: i32, _y: i32) {
@@ -140,5 +150,20 @@ impl TrayController {
         {
             handle.shutdown();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tray_state_icons_are_distinct() {
+        let idle = tray_icon_name(TrayIconState::Idle);
+        let rec = tray_icon_name(TrayIconState::Recording);
+        let tr = tray_icon_name(TrayIconState::Transcribing);
+        assert_ne!(idle, rec);
+        assert_ne!(rec, tr);
+        assert_ne!(idle, tr);
     }
 }

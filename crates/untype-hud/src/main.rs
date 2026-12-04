@@ -115,25 +115,41 @@ fn load_css() {
 
 /// Standalone `--preview` mode for visual verification without a live daemon.
 fn run_preview_loop(hud: Rc<HudWindow>) {
-    let demo = HudState {
-        state: "recording".into(),
+    let words: &[&str] = &[
+        "Hello,", "this", "is", "Untype", "streaming", "live", "offline", "on", "your", "Radeon",
+        "GPU.", "Notice", "how", "the", "overlay", "stays", "a", "fixed", "compact", "size",
+        "with", "two", "auto-scrolling", "lines", "of", "text", "and", "the", "waveform",
+        "centered", "cleanly", "at", "the", "bottom.",
+    ];
+
+    let step = Rc::new(std::cell::Cell::new(0usize));
+    let mut demo = HudState {
+        state: "streaming".into(),
         overlay_style: "live".into(),
         overlay_position: "bottom".into(),
         capture_ready: true,
-        committed_text: "Untype is listening offline".into(),
-        tentative_text: "with reactive waveform and live streaming preview…".into(),
         ..Default::default()
     };
     hud.apply_state(&demo);
 
-    let step = Rc::new(std::cell::Cell::new(0u64));
     glib::timeout_add_local(Duration::from_millis(60), move || {
-        let t = step.get() as f64 * 0.25;
-        step.set(step.get() + 1);
+        let tick = step.get();
+        step.set(tick + 1);
+        let t = tick as f64 * 0.25;
         let levels: Vec<f64> = (0..9)
             .map(|i| ((t + i as f64 * 0.6).sin() * 0.5 + 0.5) * 0.85)
             .collect();
         hud.push_levels(&levels);
+
+        // Append a new word every ~360ms to test fixed-width 2-line auto-scroll
+        if tick.is_multiple_of(6) {
+            let count = (tick / 6) % (words.len() + 2);
+            let split = count.saturating_sub(2).min(words.len());
+            let end = count.min(words.len());
+            demo.committed_text = words[..split].join(" ");
+            demo.tentative_text = words[split..end].join(" ");
+            hud.apply_state(&demo);
+        }
         glib::ControlFlow::Continue
     });
 }

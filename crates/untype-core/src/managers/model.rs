@@ -1562,9 +1562,10 @@ impl ModelManager {
                 continue;
             };
 
-            // Skip predefined model files, and the language detector (a mirror
-            // download lands here), which isn't a transcription model.
+            // Skip predefined model files, bundled Silero VAD, and the language
+            // detector (a mirror download lands here), which aren't ASR models.
             if predefined_filenames.contains(&filename)
+                || filename.starts_with("silero-vad")
                 || crate::catalog::LANGUAGE_DETECTOR
                     .as_ref()
                     .is_some_and(|detector| detector.filename == filename)

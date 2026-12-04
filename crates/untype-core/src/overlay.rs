@@ -10,6 +10,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::context::{AppContext, Emitter, Manager};
+use crate::managers::transcription::{StreamPhase, StreamWorkKind};
 use crate::notices::Notice;
 use crate::settings::{self, OverlayPosition, OverlayStyle};
 
@@ -155,6 +156,34 @@ pub fn update_stream_text(app: &AppContext, committed: &str, tentative: &str) {
     }
 }
 
+pub fn update_stream_phase(
+    app: &AppContext,
+    phase: StreamPhase,
+    kind: Option<StreamWorkKind>,
+) {
+    if !OVERLAY_ENABLED.load(Ordering::Relaxed) {
+        return;
+    }
+    if let Some(store) = app.try_state::<HudStateStore>() {
+        let snap = store.update(|s| match phase {
+            StreamPhase::Listening => {
+                s.state = "streaming".to_string();
+            }
+            StreamPhase::Working => match kind {
+                Some(StreamWorkKind::Polishing) => {
+                    s.state = "processing".to_string();
+                    s.work_kind = "polishing".to_string();
+                }
+                _ => {
+                    s.state = "transcribing".to_string();
+                    s.work_kind = "transcribing".to_string();
+                }
+            },
+        });
+        publish_snapshot(app, &snap);
+    }
+}
+
 pub fn emit_recording_ready(app: &AppContext) {
     if !OVERLAY_ENABLED.load(Ordering::Relaxed) {
         return;
@@ -242,6 +271,8 @@ pub fn hide_recording_overlay(app: &AppContext) {
         let snap = store.update(|s| {
             s.state = "idle".to_string();
             s.capture_ready = false;
+            s.committed_text.clear();
+            s.tentative_text.clear();
             s.notice = None;
         });
         publish_snapshot(app, &snap);

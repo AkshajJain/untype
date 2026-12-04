@@ -129,7 +129,18 @@ impl DictationDbusState {
     fn notice_json(&self) -> String {
         self.snapshot()
             .notice
-            .and_then(|n| serde_json::to_string(&n).ok())
+            .and_then(|n| {
+                let message = match n.detail.as_deref().filter(|d| !d.trim().is_empty()) {
+                    Some(detail) => format!("{}: {}", n.code.title(), detail),
+                    None => n.code.title().to_string(),
+                };
+                serde_json::to_string(&serde_json::json!({
+                    "code": n.code,
+                    "level": n.level,
+                    "message": message,
+                }))
+                .ok()
+            })
             .unwrap_or_default()
     }
 

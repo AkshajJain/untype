@@ -10,109 +10,69 @@ use untype_core::audio_toolkit::audio::list_output_devices;
 use untype_core::settings::SoundTheme;
 use untype_core::shortcut;
 
-use crate::ui::{make_badge, UiContext};
+use crate::ui::{make_badge, make_combo_row, UiContext, WidePage};
 
 pub struct GeneralPage {
-    pub widget: adw::PreferencesPage,
+    pub widget: gtk::ScrolledWindow,
     refresh_model: std::rc::Rc<dyn Fn()>,
 }
 
 impl GeneralPage {
     pub fn new(ctx: &UiContext) -> Self {
-        let page = adw::PreferencesPage::new();
-        page.set_title("General");
-        page.set_icon_name(Some("audio-input-microphone-symbolic"));
+        let page = WidePage::new();
 
         let settings = ctx.core.settings();
 
-        // ── 1. Dictation & Shortcut ─────────────────────────────────────────
+        // ── 1. Dictation & Desktop Shortcut Command ─────────────────────────
         let shortcut_group = adw::PreferencesGroup::builder()
             .title("Dictation")
-            .description("Tap your shortcut once to start dictating and again to stop.")
+            .description(
+                "Bind this command in GNOME Settings → Keyboard → Custom Shortcuts (or your compositor config). Tap once to start, tap again to stop.",
+            )
             .build();
 
-        if shortcut::gnome_shortcuts_supported() {
-            let current = shortcut::read_gnome_binding(false)
-                .or_else(|| {
-                    settings
-                        .bindings
-                        .get("transcribe")
-                        .map(|b| b.current_binding.clone())
-                })
-                .unwrap_or_else(|| "<Super><Alt>d".to_string());
+        let dictate_btn = gtk::Button::builder()
+            .label("Test Dictation")
+            .valign(gtk::Align::Center)
+            .css_classes(["suggested-action"])
+            .build();
+        let core_d = ctx.core.clone();
+        dictate_btn.connect_clicked(move |_| {
+            core_d.toggle_dictation(false);
+        });
+        shortcut_group.set_header_suffix(Some(&dictate_btn));
 
-            let shortcut_row = adw::EntryRow::builder()
-                .title("GNOME toggle shortcut")
-                .text(&current)
-                .show_apply_button(true)
-                .build();
-
-            let ctx_sc = ctx.clone();
-            shortcut_row.connect_apply(move |row| {
-                let val = row.text().trim().to_string();
-                match shortcut::set_gnome_binding(&val, false) {
-                    Ok(()) => {
-                        ctx_sc.core.update_settings(|s| {
-                            if let Some(b) = s.bindings.get_mut("transcribe") {
-                                b.current_binding = val.clone();
-                            }
-                        });
-                        if val.is_empty() {
-                            ctx_sc.toast("GNOME dictation shortcut cleared");
-                        } else {
-                            ctx_sc.toast(&format!("Shortcut bound to {val}"));
-                        }
-                    }
-                    Err(e) => ctx_sc.toast(&format!("Could not bind shortcut: {e}")),
-                }
-            });
-            shortcut_group.add(&shortcut_row);
-
-            let hint_row = adw::ActionRow::builder()
-                .title("Shortcut format")
-                .subtitle("GTK accelerator syntax, e.g. <Super><Alt>d or <Ctrl><Alt>space")
-                .build();
-            let dictate_btn = gtk::Button::builder()
-                .label("Test Dictation")
-                .valign(gtk::Align::Center)
-                .css_classes(["suggested-action"])
-                .build();
-            let core_d = ctx.core.clone();
-            dictate_btn.connect_clicked(move |_| {
-                core_d.toggle_dictation(false);
-            });
-            hint_row.add_suffix(&dictate_btn);
-            shortcut_group.add(&hint_row);
-        } else {
-            let cmd = shortcut::toggle_command_string(false);
-            let cmd_row = adw::ActionRow::builder()
-                .title("Bind in your desktop settings")
-                .subtitle(&cmd)
-                .build();
-            let copy_btn = gtk::Button::builder()
-                .icon_name("edit-copy-symbolic")
-                .tooltip_text("Copy command")
-                .valign(gtk::Align::Center)
-                .css_classes(["flat"])
-                .build();
+        let cmd = shortcut::toggle_command_string(false);
+        let cmd_row = adw::ActionRow::builder()
+            .title("Toggle dictation command")
+            .subtitle(&cmd)
+            .subtitle_selectable(true)
+            .build();
+        let copy_btn = gtk::Button::builder()
+            .icon_name("edit-copy-symbolic")
+            .tooltip_text("Copy command")
+            .valign(gtk::Align::Center)
+            .css_classes(["flat"])
+            .build();
+        {
             let ctx_c = ctx.clone();
-            let cmd_clone = cmd.clone();
+            let cmd_copy = cmd.clone();
             copy_btn.connect_clicked(move |btn| {
-                btn.clipboard().set_text(&cmd_clone);
+                btn.clipboard().set_text(&cmd_copy);
                 ctx_c.toast("Copied toggle command");
             });
-            cmd_row.add_suffix(&copy_btn);
-            shortcut_group.add(&cmd_row);
         }
+        cmd_row.add_suffix(&copy_btn);
+        shortcut_group.add(&cmd_row);
 
         // Auto-stop on silence (pairs cleanly with Toggle-only mode)
         let silence_options = ["Off", "3 seconds", "5 seconds", "10 seconds"];
         let silence_values = [0u32, 3, 5, 10];
-        let silence_row = adw::ComboRow::builder()
-            .title("Auto-stop after silence")
-            .subtitle("Automatically finish recording after you pause speaking")
-            .model(&gtk::StringList::new(&silence_options))
-            .build();
+        let silence_row = make_combo_row(
+            "Auto-stop after silence",
+            Some("Automatically finish recording after you pause speaking"),
+            &silence_options,
+        );
         let cur_idx = silence_values
             .iter()
             .position(|&v| v == settings.auto_stop_silence_secs)
@@ -200,11 +160,11 @@ impl GeneralPage {
             ("sv", "Swedish"),
         ];
         let lang_labels: Vec<&str> = lang_entries.iter().map(|(_, l)| *l).collect();
-        let lang_row = adw::ComboRow::builder()
-            .title("Recognition language")
-            .subtitle("Choose a fixed language or let Untype detect it automatically")
-            .model(&gtk::StringList::new(&lang_labels))
-            .build();
+        let lang_row = make_combo_row(
+            "Recognition language",
+            Some("Choose a fixed language or let Untype detect it automatically"),
+            &lang_labels,
+        );
         let cur_lang_idx = lang_entries
             .iter()
             .position(|(code, _)| *code == settings.selected_language)
@@ -248,10 +208,7 @@ impl GeneralPage {
             }
         }
         let mic_refs: Vec<&str> = mic_names.iter().map(String::as_str).collect();
-        let mic_row = adw::ComboRow::builder()
-            .title("Microphone")
-            .model(&gtk::StringList::new(&mic_refs))
-            .build();
+        let mic_row = make_combo_row("Microphone", None, &mic_refs);
         let cur_mic = settings
             .selected_microphone
             .as_deref()
@@ -300,10 +257,7 @@ impl GeneralPage {
 
         // Sound theme + preview button
         let theme_names = ["Marimba", "Pop", "Custom"];
-        let theme_row = adw::ComboRow::builder()
-            .title("Sound theme")
-            .model(&gtk::StringList::new(&theme_names))
-            .build();
+        let theme_row = make_combo_row("Sound theme", None, &theme_names);
         theme_row.set_selected(match settings.sound_theme {
             SoundTheme::Marimba => 0,
             SoundTheme::Pop => 1,
@@ -344,10 +298,7 @@ impl GeneralPage {
             }
         }
         let out_refs: Vec<&str> = out_names.iter().map(String::as_str).collect();
-        let out_row = adw::ComboRow::builder()
-            .title("Feedback output device")
-            .model(&gtk::StringList::new(&out_refs))
-            .build();
+        let out_row = make_combo_row("Feedback output device", None, &out_refs);
         let cur_out = settings
             .selected_output_device
             .as_deref()
@@ -384,7 +335,7 @@ impl GeneralPage {
         page.add(&audio_group);
 
         Self {
-            widget: page,
+            widget: page.widget,
             refresh_model,
         }
     }

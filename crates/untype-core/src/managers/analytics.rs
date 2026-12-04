@@ -115,6 +115,16 @@ pub fn init_analytics_schema(conn: &Connection) -> Result<()> {
             VALUES (new.id, new.transcription_text, COALESCE(new.post_processed_text, ''), new.title);
         END;",
     )?;
+    // Backfill FTS5 index if rows existed before triggers were installed.
+    let history_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM transcription_history", [], |r| r.get(0))
+        .unwrap_or(0);
+    let fts_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM history_fts", [], |r| r.get(0))
+        .unwrap_or(0);
+    if history_count > 0 && fts_count != history_count {
+        let _ = conn.execute("INSERT INTO history_fts(history_fts) VALUES('rebuild')", []);
+    }
     Ok(())
 }
 

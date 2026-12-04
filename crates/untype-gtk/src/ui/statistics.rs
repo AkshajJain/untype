@@ -9,18 +9,16 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use untype_core::managers::analytics::{AnalyticsData, AnalyticsPeriod};
 
-use crate::ui::UiContext;
+use crate::ui::{UiContext, WidePage};
 
 pub struct StatisticsPage {
-    pub widget: adw::PreferencesPage,
+    pub widget: gtk::ScrolledWindow,
     refresh_fn: Rc<dyn Fn()>,
 }
 
 impl StatisticsPage {
     pub fn new(ctx: &UiContext) -> Self {
-        let page = adw::PreferencesPage::new();
-        page.set_title("Statistics");
-        page.set_icon_name(Some("view-list-bullet-symbolic"));
+        let page = WidePage::new();
 
         let period = Rc::new(Cell::new(AnalyticsPeriod::AllTime));
         let heatmap_data: Rc<RefCell<Vec<i64>>> = Rc::new(RefCell::new(vec![0; 364]));
@@ -333,7 +331,7 @@ impl StatisticsPage {
         refresh_fn();
 
         Self {
-            widget: page,
+            widget: page.widget,
             refresh_fn,
         }
     }

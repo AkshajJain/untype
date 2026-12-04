@@ -13,17 +13,15 @@ use untype_core::llm_client;
 use untype_core::settings::{LLMPrompt, PostProcessApiFormat};
 use untype_core::shortcut;
 
-use crate::ui::UiContext;
+use crate::ui::{UiContext, WidePage};
 
 pub struct PostProcessingPage {
-    pub widget: adw::PreferencesPage,
+    pub widget: gtk::ScrolledWindow,
 }
 
 impl PostProcessingPage {
     pub fn new(ctx: &UiContext) -> Self {
-        let page = adw::PreferencesPage::new();
-        page.set_title("Post-Processing");
-        page.set_icon_name(Some("document-edit-symbolic"));
+        let page = WidePage::new();
 
         let s = ctx.core.settings();
 
@@ -496,41 +494,40 @@ impl PostProcessingPage {
             });
         }
 
-        // ── 3. Dedicated Post-Processing Shortcut ───────────────────────────
-        if shortcut::gnome_shortcuts_supported() {
-            let sc_group = adw::PreferencesGroup::builder()
-                .title("Post-processing shortcut")
-                .description("Optional separate shortcut that dictates and runs LLM cleanup automatically.")
-                .build();
-            let current = shortcut::read_gnome_binding(true).unwrap_or_default();
-            let sc_row = adw::EntryRow::builder()
-                .title("GNOME post-process shortcut")
-                .text(&current)
-                .show_apply_button(true)
-                .build();
-            let ctx_sc = ctx.clone();
-            sc_row.connect_apply(move |r| {
-                let val = r.text().trim().to_string();
-                match shortcut::set_gnome_binding(&val, true) {
-                    Ok(()) => {
-                        ctx_sc.core.update_settings(|cfg| {
-                            if let Some(b) = cfg.bindings.get_mut("transcribe_with_post_process") {
-                                b.current_binding = val.clone();
-                            }
-                        });
-                        ctx_sc.toast(if val.is_empty() {
-                            "Post-process shortcut cleared"
-                        } else {
-                            "Post-process shortcut updated"
-                        });
-                    }
-                    Err(e) => ctx_sc.toast(&format!("Could not bind shortcut: {e}")),
-                }
-            });
-            sc_group.add(&sc_row);
-            page.add(&sc_group);
-        }
+        // ── 3. Dedicated Post-Processing Command ────────────────────────────
+        let sc_group = adw::PreferencesGroup::builder()
+            .title("Post-processing shortcut")
+            .description(
+                "Optionally bind this command in GNOME Settings → Keyboard → Custom Shortcuts to dictate with LLM cleanup.",
+            )
+            .build();
 
-        Self { widget: page }
+        let pp_cmd = shortcut::toggle_command_string(true);
+        let sc_row = adw::ActionRow::builder()
+            .title("Post-process command")
+            .subtitle(&pp_cmd)
+            .subtitle_selectable(true)
+            .build();
+        let copy_btn = gtk::Button::builder()
+            .icon_name("edit-copy-symbolic")
+            .tooltip_text("Copy command")
+            .valign(gtk::Align::Center)
+            .css_classes(["flat"])
+            .build();
+        {
+            let ctx_c = ctx.clone();
+            let cmd_copy = pp_cmd.clone();
+            copy_btn.connect_clicked(move |btn| {
+                btn.clipboard().set_text(&cmd_copy);
+                ctx_c.toast("Copied post-process command");
+            });
+        }
+        sc_row.add_suffix(&copy_btn);
+        sc_group.add(&sc_row);
+        page.add(&sc_group);
+
+        Self {
+            widget: page.widget,
+        }
     }
 }

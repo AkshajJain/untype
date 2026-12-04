@@ -9,18 +9,16 @@ use std::rc::Rc;
 use untype_core::diagnostics::{self, CheckStatus};
 use untype_core::paths;
 
-use crate::ui::{make_badge, UiContext};
+use crate::ui::{make_badge, UiContext, WidePage};
 
 pub struct AboutPage {
-    pub widget: adw::PreferencesPage,
+    pub widget: gtk::ScrolledWindow,
     refresh_fn: Rc<dyn Fn()>,
 }
 
 impl AboutPage {
     pub fn new(ctx: &UiContext) -> Self {
-        let page = adw::PreferencesPage::new();
-        page.set_title("About");
-        page.set_icon_name(Some("help-about-symbolic"));
+        let page = WidePage::new();
 
         // ── 1. System Diagnostics ───────────────────────────────────────────
         let diag_group = adw::PreferencesGroup::builder()
@@ -154,7 +152,7 @@ impl AboutPage {
         page.add(&info_group);
 
         Self {
-            widget: page,
+            widget: page.widget,
             refresh_fn,
         }
     }

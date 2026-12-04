@@ -376,7 +376,7 @@ impl HistoryManager {
         Ok(entry)
     }
 
-    /// Full-text search (FTS5) + optional tag & pinned/saved filters.
+    /// Full-text search (FTS5 with substring fallback) + optional tag & pinned/saved filters.
     pub fn search_entries(
         &self,
         query: &str,
@@ -388,44 +388,70 @@ impl HistoryManager {
         let trimmed = query.trim();
         let limit = limit.clamp(1, 500) as i64;
 
-        let mut sql = format!("SELECT {ENTRY_COLUMNS} FROM transcription_history h");
-        let mut where_clauses: Vec<String> = Vec::new();
-        let mut args: Vec<rusqlite::types::Value> = Vec::new();
+        let run_query = |use_fts: bool| -> Result<Vec<HistoryEntry>> {
+            let mut sql = format!("SELECT {ENTRY_COLUMNS} FROM transcription_history h");
+            let mut where_clauses: Vec<String> = Vec::new();
+            let mut args: Vec<rusqlite::types::Value> = Vec::new();
 
-        if !trimmed.is_empty() {
-            // Prefix-match each token in FTS5; fall back to LIKE on syntax edge cases.
-            let fts_tokens: Vec<String> = trimmed
-                .split_whitespace()
-                .map(|tok| format!("\"{}\"*", tok.replace('"', "")))
-                .collect();
-            let fts_query = fts_tokens.join(" ");
-            sql.push_str(" JOIN history_fts ON history_fts.rowid = h.id");
-            where_clauses.push("history_fts MATCH ?".to_string());
-            args.push(rusqlite::types::Value::Text(fts_query));
+            if !trimmed.is_empty() {
+                if use_fts {
+                    // Use an uncorrelated subquery so column names in history_fts
+                    // never collide with ENTRY_COLUMNS on transcription_history.
+                    let fts_tokens: Vec<String> = trimmed
+                        .split_whitespace()
+                        .map(|tok| format!("\"{}\"*", tok.replace('"', "")))
+                        .collect();
+                    let fts_query = fts_tokens.join(" ");
+                    where_clauses.push(
+                        "h.id IN (SELECT rowid FROM history_fts WHERE history_fts MATCH ?)"
+                            .to_string(),
+                    );
+                    args.push(rusqlite::types::Value::Text(fts_query));
+                } else {
+                    let like = format!("%{}%", trimmed.to_lowercase());
+                    where_clauses.push(
+                        "(LOWER(h.transcription_text) LIKE ? OR LOWER(COALESCE(h.post_processed_text, '')) LIKE ? OR LOWER(h.title) LIKE ?)"
+                            .to_string(),
+                    );
+                    args.push(rusqlite::types::Value::Text(like.clone()));
+                    args.push(rusqlite::types::Value::Text(like.clone()));
+                    args.push(rusqlite::types::Value::Text(like));
+                }
+            }
+
+            if let Some(tag) = tag_filter.map(str::trim).filter(|t| !t.is_empty()) {
+                where_clauses.push(
+                    "h.id IN (SELECT entry_id FROM entry_tags WHERE tag = ?)".to_string(),
+                );
+                args.push(rusqlite::types::Value::Text(tag.to_string()));
+            }
+
+            if saved_only {
+                where_clauses.push("h.saved = 1".to_string());
+            }
+
+            if !where_clauses.is_empty() {
+                sql.push_str(" WHERE ");
+                sql.push_str(&where_clauses.join(" AND "));
+            }
+            sql.push_str(" ORDER BY h.id DESC LIMIT ?");
+            args.push(rusqlite::types::Value::Integer(limit));
+
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt
+                .query_map(rusqlite::params_from_iter(args.iter()), Self::map_history_entry)?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok(rows)
+        };
+
+        if trimmed.is_empty() {
+            return run_query(false);
         }
 
-        if let Some(tag) = tag_filter.map(str::trim).filter(|t| !t.is_empty()) {
-            sql.push_str(" JOIN entry_tags t ON t.entry_id = h.id");
-            where_clauses.push("t.tag = ?".to_string());
-            args.push(rusqlite::types::Value::Text(tag.to_string()));
+        match run_query(true) {
+            Ok(rows) if !rows.is_empty() => Ok(rows),
+            Ok(_) | Err(_) => run_query(false),
         }
-
-        if saved_only {
-            where_clauses.push("h.saved = 1".to_string());
-        }
-
-        if !where_clauses.is_empty() {
-            sql.push_str(" WHERE ");
-            sql.push_str(&where_clauses.join(" AND "));
-        }
-        sql.push_str(" ORDER BY h.id DESC LIMIT ?");
-        args.push(rusqlite::types::Value::Integer(limit));
-
-        let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt
-            .query_map(rusqlite::params_from_iter(args.iter()), Self::map_history_entry)?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        Ok(rows)
     }
 
     /// Edit a saved transcript in place (updates FTS5 index via trigger).
@@ -1129,5 +1155,53 @@ mod tests {
             .expect("completed entry exists");
 
         assert_eq!(entry.transcription_text, "dictated");
+    }
+
+    #[test]
+    fn search_entries_supports_fts_substring_and_tags() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let app = AppHandle::with_dirs(
+            Some(dir.path().to_path_buf()),
+            Some(dir.path().to_path_buf()),
+        );
+        let hm = HistoryManager::new(&app).expect("init history manager");
+        let e1 = hm
+            .save_entry(
+                "a.wav".into(),
+                "hello world from untype".into(),
+                false,
+                None,
+                None,
+                None,
+            )
+            .expect("save e1");
+        let _e2 = hm
+            .save_entry(
+                "b.wav".into(),
+                "another dictation note".into(),
+                false,
+                None,
+                None,
+                None,
+            )
+            .expect("save e2");
+        hm.set_entry_tags(e1.id, &["work".into()]).expect("tag e1");
+
+        // FTS5 prefix match
+        let hits = hm.search_entries("unty", None, false, 50).expect("fts query");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, e1.id);
+
+        // Substring fallback (mid-word)
+        let sub = hm.search_entries("ntype", None, false, 50).expect("substring query");
+        assert_eq!(sub.len(), 1);
+        assert_eq!(sub[0].id, e1.id);
+
+        // Tag filter + query combined
+        let tagged = hm
+            .search_entries("hello", Some("work"), false, 50)
+            .expect("tagged search");
+        assert_eq!(tagged.len(), 1);
+        assert_eq!(tagged[0].id, e1.id);
     }
 }

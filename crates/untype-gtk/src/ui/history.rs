@@ -4,6 +4,7 @@
 use gtk4 as gtk;
 use gtk4::gdk;
 use gtk4::gio;
+use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
@@ -14,7 +15,7 @@ use untype_core::context::async_runtime;
 use untype_core::managers::analytics::ExportFormat;
 use untype_core::managers::history::{HistoryEntry, HistoryManager};
 
-use crate::ui::{make_badge, UiContext};
+use crate::ui::{make_badge, UiContext, CONTENT_MAX_WIDTH};
 
 pub struct HistoryPage {
     pub widget: gtk::Box,
@@ -27,7 +28,8 @@ impl HistoryPage {
 
         // ── Filter & Action Toolbar ─────────────────────────────────────────
         let filter_clamp = adw::Clamp::builder()
-            .maximum_size(760)
+            .maximum_size(CONTENT_MAX_WIDTH)
+            .tightening_threshold(560)
             .margin_top(16)
             .margin_bottom(8)
             .margin_start(16)
@@ -94,7 +96,8 @@ impl HistoryPage {
             .vexpand(true)
             .build();
         let list_clamp = adw::Clamp::builder()
-            .maximum_size(760)
+            .maximum_size(CONTENT_MAX_WIDTH)
+            .tightening_threshold(560)
             .margin_top(8)
             .margin_bottom(24)
             .margin_start(16)
@@ -230,6 +233,7 @@ impl HistoryPage {
             let refreshing_tags = refreshing_tags.clone();
             let list_box = list_box.clone();
             let stack = stack.clone();
+            let empty_page = empty_page.clone();
             let visible_entries = visible_entries.clone();
 
             Rc::new(move || {
@@ -283,13 +287,25 @@ impl HistoryPage {
                 }
 
                 if entries.is_empty() {
+                    let filtered = !query.trim().is_empty() || saved_only || tag_filter.is_some();
+                    if filtered {
+                        empty_page.set_title("No matching transcriptions");
+                        empty_page.set_description(Some(
+                            "Try a different search query or clear active filters.",
+                        ));
+                    } else {
+                        empty_page.set_title("No transcriptions yet");
+                        empty_page.set_description(Some(
+                            "Dictate using your shortcut or drop an audio file here.",
+                        ));
+                    }
                     stack.set_visible_child_name("empty");
                     return;
                 }
                 stack.set_visible_child_name("list");
 
                 for entry in entries {
-                    let row = build_history_row(&ctx, &entry);
+                    let row = build_history_row(&ctx, &entry, &query);
                     list_box.append(&row);
                 }
             })
@@ -327,7 +343,7 @@ impl HistoryPage {
     }
 }
 
-fn build_history_row(ctx: &UiContext, entry: &HistoryEntry) -> gtk::ListBoxRow {
+fn build_history_row(ctx: &UiContext, entry: &HistoryEntry, search_query: &str) -> gtk::ListBoxRow {
     let row = gtk::ListBoxRow::new();
     row.set_activatable(false);
 
@@ -426,9 +442,9 @@ fn build_history_row(ctx: &UiContext, entry: &HistoryEntry) -> gtk::ListBoxRow {
     }
     header.append(&edit_btn);
 
-    // Tag button
+    // Tag button (uses Adwaita's bookmark-new-symbolic since tag-symbolic isn't bundled)
     let tag_btn = gtk::Button::builder()
-        .icon_name("tag-symbolic")
+        .icon_name("bookmark-new-symbolic")
         .tooltip_text("Edit tags")
         .css_classes(["flat"])
         .build();
@@ -505,21 +521,26 @@ fn build_history_row(ctx: &UiContext, entry: &HistoryEntry) -> gtk::ListBoxRow {
 
     outer.append(&header);
 
-    // Transcript body
+    // Transcript body (with highlighted search matches when searching)
     let body_text = if display_text.trim().is_empty() {
         "Transcribing…".to_string()
     } else {
         display_text
     };
     let body = gtk::Label::builder()
-        .label(&body_text)
         .halign(gtk::Align::Start)
         .xalign(0.0)
         .wrap(true)
         .selectable(true)
         .build();
     if body_text == "Transcribing…" {
+        body.set_text(&body_text);
         body.add_css_class("dim-label");
+    } else if !search_query.trim().is_empty() {
+        let dark = adw::StyleManager::default().is_dark();
+        body.set_markup(&highlight_search_markup(&body_text, search_query, dark));
+    } else {
+        body.set_text(&body_text);
     }
     outer.append(&body);
 
@@ -598,5 +619,87 @@ fn show_tags_dialog(ctx: &UiContext, entry_id: i64, existing: &str) {
         }
     });
     dialog.present(Some(&ctx.window));
+}
+
+/// Escape `text` for Pango markup and highlight all case-insensitive occurrences
+/// of whitespace-separated query tokens.
+fn highlight_search_markup(text: &str, query: &str, is_dark: bool) -> String {
+    let tokens: Vec<String> = query
+        .split_whitespace()
+        .map(|t| t.to_lowercase())
+        .filter(|t| !t.is_empty())
+        .collect();
+    if tokens.is_empty() || text.is_empty() {
+        return glib::markup_escape_text(text).to_string();
+    }
+
+    // Build char-index-aligned lowercase mapping so byte slices stay valid UTF-8
+    // even for multi-byte characters.
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let lower_chars: Vec<char> = chars
+        .iter()
+        .map(|(_, c)| c.to_lowercase().next().unwrap_or(*c))
+        .collect();
+    let mut marked = vec![false; chars.len()];
+
+    for tok in &tokens {
+        let needle: Vec<char> = tok.chars().collect();
+        if needle.is_empty() || needle.len() > lower_chars.len() {
+            continue;
+        }
+        for start in 0..=(lower_chars.len() - needle.len()) {
+            if lower_chars[start..start + needle.len()] == needle[..] {
+                for flag in &mut marked[start..start + needle.len()] {
+                    *flag = true;
+                }
+            }
+        }
+    }
+
+    let bg = if is_dark { "#f6d32d52" } else { "#f6d32d88" };
+    let mut out = String::with_capacity(text.len() + 64);
+    let mut i = 0;
+    while i < chars.len() {
+        let is_hi = marked[i];
+        let start_byte = chars[i].0;
+        let mut j = i + 1;
+        while j < chars.len() && marked[j] == is_hi {
+            j += 1;
+        }
+        let end_byte = if j < chars.len() {
+            chars[j].0
+        } else {
+            text.len()
+        };
+        let escaped = glib::markup_escape_text(&text[start_byte..end_byte]);
+        if is_hi {
+            out.push_str(&format!(
+                "<span background='{bg}' font_weight='bold'>{escaped}</span>"
+            ));
+        } else {
+            out.push_str(&escaped);
+        }
+        i = j;
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn highlights_matches_case_insensitively_and_escapes_markup() {
+        let m = highlight_search_markup("Hello <Untype> & world", "untype world", true);
+        assert!(m.contains("&lt;<span background="));
+        assert!(m.contains(">Untype</span>&gt; &amp; <span background="));
+        assert!(m.contains(">world</span>"));
+    }
+
+    #[test]
+    fn empty_query_escapes_without_spans() {
+        let m = highlight_search_markup("A & B", "   ", false);
+        assert_eq!(m, "A &amp; B");
+    }
 }
 
