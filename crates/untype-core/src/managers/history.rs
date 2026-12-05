@@ -455,13 +455,23 @@ impl HistoryManager {
     }
 
     /// Edit a saved transcript in place (updates FTS5 index via trigger).
+    /// When an entry was post-processed, edits only `post_processed_text` so
+    /// the original raw `transcription_text` stays intact.
     pub fn update_entry_text(&self, id: i64, new_text: String) -> Result<HistoryEntry> {
         let conn = self.get_connection()?;
         let words = analytics::count_words(&new_text);
         conn.execute(
             "UPDATE transcription_history
-             SET transcription_text = ?1,
-                 post_processed_text = CASE WHEN post_processed_text IS NOT NULL THEN ?1 ELSE NULL END,
+             SET transcription_text = CASE
+                     WHEN post_processed_text IS NOT NULL AND TRIM(post_processed_text) != ''
+                     THEN transcription_text
+                     ELSE ?1
+                 END,
+                 post_processed_text = CASE
+                     WHEN post_processed_text IS NOT NULL AND TRIM(post_processed_text) != ''
+                     THEN ?1
+                     ELSE post_processed_text
+                 END,
                  word_count = ?2
              WHERE id = ?3",
             params![&new_text, words, id],
@@ -1203,5 +1213,50 @@ mod tests {
             .expect("tagged search");
         assert_eq!(tagged.len(), 1);
         assert_eq!(tagged[0].id, e1.id);
+    }
+
+    #[test]
+    fn update_entry_text_preserves_raw_text_for_polished_entries() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let app = AppHandle::with_dirs(
+            Some(dir.path().to_path_buf()),
+            Some(dir.path().to_path_buf()),
+        );
+        let hm = HistoryManager::new(&app).expect("init history manager");
+        let polished = hm
+            .save_entry(
+                "p.wav".into(),
+                "uh original raw text".into(),
+                true,
+                Some("Original polished text.".into()),
+                Some("Clean up".into()),
+                None,
+            )
+            .expect("save polished");
+        let plain = hm
+            .save_entry(
+                "plain.wav".into(),
+                "plain raw text".into(),
+                false,
+                None,
+                None,
+                None,
+            )
+            .expect("save plain");
+
+        let updated_polished = hm
+            .update_entry_text(polished.id, "Edited polished text.".into())
+            .expect("update polished");
+        assert_eq!(updated_polished.transcription_text, "uh original raw text");
+        assert_eq!(
+            updated_polished.post_processed_text.as_deref(),
+            Some("Edited polished text.")
+        );
+
+        let updated_plain = hm
+            .update_entry_text(plain.id, "Edited plain text.".into())
+            .expect("update plain");
+        assert_eq!(updated_plain.transcription_text, "Edited plain text.");
+        assert_eq!(updated_plain.post_processed_text, None);
     }
 }

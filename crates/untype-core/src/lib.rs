@@ -34,6 +34,7 @@ pub use context::{AppContext, AppHandle, CoreEvent, Emitter, Event, Manager};
 pub use handy_recorder::list_input_devices;
 pub use transcription_coordinator::TranscriptionCoordinator;
 
+use audio_feedback::RecordingPlayer;
 use managers::audio::AudioRecordingManager;
 use managers::history::HistoryManager;
 use managers::model::ModelManager;
@@ -51,6 +52,7 @@ pub struct UntypeCore {
     pub audio_manager: Arc<AudioRecordingManager>,
     pub history_manager: Arc<HistoryManager>,
     pub job_manager: Arc<TranscriptionJobManager>,
+    pub recording_player: Arc<RecordingPlayer>,
 }
 
 impl UntypeCore {
@@ -87,6 +89,7 @@ impl UntypeCore {
         )?);
         let history_manager = Arc::new(HistoryManager::new(&app)?);
         let job_manager = TranscriptionJobManager::new(&app);
+        let recording_player = Arc::new(RecordingPlayer::new());
 
         app.manage(audio_manager.clone());
         app.manage(model_manager.clone());
@@ -122,6 +125,7 @@ impl UntypeCore {
             audio_manager,
             history_manager,
             job_manager,
+            recording_player,
         })
     }
 

@@ -13,7 +13,10 @@ window.untype-hud-window {
   border-radius: 20px;
   border: 1px solid rgba(255, 255, 255, 0.14);
   padding: 8px 16px;
-  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.36);
+  /* No box-shadow: the Wayland surface hugs the card tightly (400x96), so any
+   * outer shadow gets hard-clipped at the rectangular window edge and bleeds
+   * as dark triangles outside the rounded corners. */
+  box-shadow: none;
   opacity: 1;
   transition: opacity 100ms ease-out;
 }

@@ -1,4 +1,5 @@
-//! History page — FTS5 search, tags, saved filter, inline editing, WAV playback,
+//! History page — FTS5 search, tags, saved filter, inline editing, single-active
+//! pausable/seekable WAV playback, collapsible original text for polished entries,
 //! audio file drop/import, retry transcription, and TXT/MD/JSON/CSV export.
 
 use gtk4 as gtk;
@@ -8,9 +9,10 @@ use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use untype_core::audio_feedback;
+use std::time::{Duration, Instant};
+use untype_core::audio_feedback::{self, PlaybackState};
 use untype_core::context::async_runtime;
 use untype_core::managers::analytics::ExportFormat;
 use untype_core::managers::history::{HistoryEntry, HistoryManager};
@@ -20,6 +22,19 @@ use crate::ui::{make_badge, UiContext, CONTENT_MAX_WIDTH};
 pub struct HistoryPage {
     pub widget: gtk::Box,
     refresh_fn: Rc<dyn Fn()>,
+}
+
+struct PlaybackRowHandle {
+    entry_id: i64,
+    duration_secs: f64,
+    header_play_btn: gtk::Button,
+    bar_play_btn: gtk::Button,
+    revealer: gtk::Revealer,
+    cur_lbl: gtk::Label,
+    dur_lbl: gtk::Label,
+    adj: gtk::Adjustment,
+    syncing: Rc<Cell<bool>>,
+    seeking_until: Rc<Cell<Option<Instant>>>,
 }
 
 impl HistoryPage {
@@ -175,10 +190,29 @@ impl HistoryPage {
             });
         }
 
-        // State shared by filter controls + export
+        // State shared by filter controls, export, and playback progress sync
         let tag_items: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(vec!["All tags".into()]));
         let visible_entries: Rc<RefCell<Vec<HistoryEntry>>> = Rc::new(RefCell::new(Vec::new()));
         let refreshing_tags = Rc::new(RefCell::new(false));
+        let row_players: Rc<RefCell<Vec<PlaybackRowHandle>>> = Rc::new(RefCell::new(Vec::new()));
+        let last_synced_state: Rc<RefCell<PlaybackState>> =
+            Rc::new(RefCell::new(PlaybackState::default()));
+
+        // Lightweight playback UI poller: skips all GTK work when idle & unchanged.
+        {
+            let player = ctx.core.recording_player.clone();
+            let handles_ref = row_players.clone();
+            let last_ref = last_synced_state.clone();
+            glib::timeout_add_local(Duration::from_millis(80), move || {
+                let st = player.state();
+                let mut last = last_ref.borrow_mut();
+                if *last != st {
+                    sync_playback_rows(&st, &handles_ref.borrow());
+                    *last = st;
+                }
+                glib::ControlFlow::Continue
+            });
+        }
 
         // Export popover menu buttons
         for (label, ext, fmt) in [
@@ -235,6 +269,8 @@ impl HistoryPage {
             let stack = stack.clone();
             let empty_page = empty_page.clone();
             let visible_entries = visible_entries.clone();
+            let row_players = row_players.clone();
+            let last_synced_state = last_synced_state.clone();
 
             Rc::new(move || {
                 // Refresh tag dropdown options without recursive firing
@@ -285,6 +321,7 @@ impl HistoryPage {
                 while let Some(child) = list_box.first_child() {
                     list_box.remove(&child);
                 }
+                row_players.borrow_mut().clear();
 
                 if entries.is_empty() {
                     let filtered = !query.trim().is_empty() || saved_only || tag_filter.is_some();
@@ -305,9 +342,18 @@ impl HistoryPage {
                 stack.set_visible_child_name("list");
 
                 for entry in entries {
-                    let row = build_history_row(&ctx, &entry, &query);
+                    let (row, player_handle) = build_history_row(&ctx, &entry, &query);
+                    if let Some(handle) = player_handle {
+                        row_players.borrow_mut().push(handle);
+                    }
                     list_box.append(&row);
                 }
+
+                // Immediately re-apply active playback state so starring/tagging
+                // an entry while listening keeps its seekbar revealed and synced.
+                let cur_state = ctx.core.recording_player.state();
+                sync_playback_rows(&cur_state, &row_players.borrow());
+                *last_synced_state.borrow_mut() = cur_state;
             })
         };
 
@@ -343,7 +389,71 @@ impl HistoryPage {
     }
 }
 
-fn build_history_row(ctx: &UiContext, entry: &HistoryEntry, search_query: &str) -> gtk::ListBoxRow {
+fn sync_playback_rows(state: &PlaybackState, handles: &[PlaybackRowHandle]) {
+    let now = Instant::now();
+    for h in handles {
+        let is_active = state.entry_id == Some(h.entry_id);
+        if is_active {
+            let (icon, tip) = if state.is_playing {
+                ("media-playback-pause-symbolic", "Pause")
+            } else {
+                ("media-playback-start-symbolic", "Resume recording")
+            };
+            h.header_play_btn.set_icon_name(icon);
+            h.header_play_btn.set_tooltip_text(Some(tip));
+            h.bar_play_btn.set_icon_name(icon);
+            h.bar_play_btn.set_tooltip_text(Some(tip));
+            h.revealer.set_reveal_child(true);
+
+            let dur = if state.duration_secs > 0.0 {
+                state.duration_secs
+            } else {
+                h.duration_secs
+            };
+            if dur > 0.0 && (h.adj.upper() - dur).abs() > 0.05 {
+                h.adj.set_upper(dur);
+                h.dur_lbl.set_text(&format_duration(dur));
+            }
+
+            let hold_seek = h
+                .seeking_until
+                .get()
+                .map(|until| now < until)
+                .unwrap_or(false);
+            if !hold_seek {
+                let pos = if dur > 0.0 {
+                    state.position_secs.clamp(0.0, dur)
+                } else {
+                    state.position_secs.max(0.0)
+                };
+                h.cur_lbl.set_text(&format_position(pos));
+                h.syncing.set(true);
+                h.adj.set_value(pos);
+                h.syncing.set(false);
+            }
+        } else {
+            h.header_play_btn
+                .set_icon_name("media-playback-start-symbolic");
+            h.header_play_btn.set_tooltip_text(Some("Play recording"));
+            h.bar_play_btn
+                .set_icon_name("media-playback-start-symbolic");
+            h.bar_play_btn.set_tooltip_text(Some("Play recording"));
+            if h.revealer.reveals_child() {
+                h.revealer.set_reveal_child(false);
+            }
+            h.cur_lbl.set_text("0:00");
+            h.syncing.set(true);
+            h.adj.set_value(0.0);
+            h.syncing.set(false);
+        }
+    }
+}
+
+fn build_history_row(
+    ctx: &UiContext,
+    entry: &HistoryEntry,
+    search_query: &str,
+) -> (gtk::ListBoxRow, Option<PlaybackRowHandle>) {
     let row = gtk::ListBoxRow::new();
     row.set_activatable(false);
 
@@ -353,19 +463,32 @@ fn build_history_row(ctx: &UiContext, entry: &HistoryEntry, search_query: &str) 
     outer.set_margin_start(14);
     outer.set_margin_end(14);
 
-    // Header row: title + badges + action buttons
+    let wav_path = ctx.core.history_manager.get_audio_file_path(&entry.file_name);
+    let has_audio = wav_path.exists();
+    let audio_dur_secs = if has_audio {
+        audio_feedback::audio_file_duration_secs(&wav_path)
+    } else {
+        None
+    };
+
+    // Header row: title (+ audio duration) + badges + action buttons
     let header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
 
-    let title_text = if let Some(ref src) = entry.source_name {
+    let mut title_text = if let Some(ref src) = entry.source_name {
         format!("{} · {}", entry.title, src)
     } else {
         entry.title.clone()
     };
+    if let Some(dur) = audio_dur_secs {
+        if dur > 0.0 {
+            title_text.push_str(&format!(" · {}", format_duration(dur)));
+        }
+    }
     let title_lbl = gtk::Label::builder()
         .label(&title_text)
         .halign(gtk::Align::Start)
         .hexpand(true)
-        .css_classes(["caption", "dim-label"])
+        .css_classes(["caption", "dim-label", "untype-tabular"])
         .ellipsize(gtk::pango::EllipsizeMode::End)
         .build();
     header.append(&title_lbl);
@@ -375,7 +498,12 @@ fn build_history_row(ctx: &UiContext, entry: &HistoryEntry, search_query: &str) 
             header.append(&make_badge(&lang.to_uppercase(), ""));
         }
     }
-    if entry.post_processed_text.is_some() {
+
+    let polished_text = entry
+        .post_processed_text
+        .as_deref()
+        .filter(|s| !s.trim().is_empty());
+    if polished_text.is_some() {
         header.append(&make_badge("Polished", "untype-badge-accent"));
     }
 
@@ -388,10 +516,7 @@ fn build_history_row(ctx: &UiContext, entry: &HistoryEntry, search_query: &str) 
         header.append(&make_badge(&format!("#{tag}"), ""));
     }
 
-    let display_text = entry
-        .post_processed_text
-        .as_deref()
-        .filter(|s| !s.is_empty())
+    let display_text = polished_text
         .unwrap_or(&entry.transcription_text)
         .to_string();
 
@@ -411,20 +536,25 @@ fn build_history_row(ctx: &UiContext, entry: &HistoryEntry, search_query: &str) 
     }
     header.append(&copy_btn);
 
-    // Play audio button (if WAV exists)
-    let wav_path = ctx.core.history_manager.get_audio_file_path(&entry.file_name);
-    if wav_path.exists() {
+    // Header Play/Pause button (if WAV exists) — expands seekbar below on play
+    let header_play_btn = if has_audio {
         let play_btn = gtk::Button::builder()
             .icon_name("media-playback-start-symbolic")
             .tooltip_text("Play recording")
             .css_classes(["flat"])
             .build();
+        let player = ctx.core.recording_player.clone();
         let app = ctx.core.app.clone();
+        let id = entry.id;
+        let path_c = wav_path.clone();
         play_btn.connect_clicked(move |_| {
-            audio_feedback::play_recording_async(&app, wav_path.clone());
+            player.toggle(&app, id, path_c.clone());
         });
         header.append(&play_btn);
-    }
+        Some(play_btn)
+    } else {
+        None
+    };
 
     // Edit text button
     let edit_btn = gtk::Button::builder()
@@ -501,7 +631,7 @@ fn build_history_row(ctx: &UiContext, entry: &HistoryEntry, search_query: &str) 
     }
     header.append(&retry_btn);
 
-    // Delete button
+    // Delete button (stops playback if this entry is currently playing)
     let del_btn = gtk::Button::builder()
         .icon_name("user-trash-symbolic")
         .tooltip_text("Delete entry")
@@ -509,8 +639,10 @@ fn build_history_row(ctx: &UiContext, entry: &HistoryEntry, search_query: &str) 
         .build();
     {
         let hm = ctx.core.history_manager.clone();
+        let player = ctx.core.recording_player.clone();
         let id = entry.id;
         del_btn.connect_clicked(move |_| {
+            player.stop_if_entry(id);
             let hm = hm.clone();
             async_runtime::spawn(async move {
                 let _ = hm.delete_entry(id).await;
@@ -527,6 +659,7 @@ fn build_history_row(ctx: &UiContext, entry: &HistoryEntry, search_query: &str) 
     } else {
         display_text
     };
+    let dark = adw::StyleManager::default().is_dark();
     let body = gtk::Label::builder()
         .halign(gtk::Align::Start)
         .xalign(0.0)
@@ -537,15 +670,244 @@ fn build_history_row(ctx: &UiContext, entry: &HistoryEntry, search_query: &str) 
         body.set_text(&body_text);
         body.add_css_class("dim-label");
     } else if !search_query.trim().is_empty() {
-        let dark = adw::StyleManager::default().is_dark();
         body.set_markup(&highlight_search_markup(&body_text, search_query, dark));
     } else {
         body.set_text(&body_text);
     }
     outer.append(&body);
 
+    // Collapsible "Show original" disclosure for polished entries (Option 1)
+    if let Some(polished) = polished_text {
+        let raw_text = entry.transcription_text.trim();
+        if !raw_text.is_empty() {
+            let toggle_btn = gtk::ToggleButton::builder()
+                .halign(gtk::Align::Start)
+                .css_classes(["flat", "untype-disclosure-btn"])
+                .build();
+            let btn_box = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+            let chev = gtk::Image::from_icon_name("pan-end-symbolic");
+            let btn_lbl = gtk::Label::builder()
+                .label("Show original")
+                .css_classes(["dim-label"])
+                .build();
+            btn_box.append(&chev);
+            btn_box.append(&btn_lbl);
+            toggle_btn.set_child(Some(&btn_box));
+            outer.append(&toggle_btn);
+
+            let raw_rev = gtk::Revealer::builder()
+                .transition_type(gtk::RevealerTransitionType::SlideDown)
+                .transition_duration(150)
+                .reveal_child(false)
+                .build();
+
+            let raw_card = gtk::Box::new(gtk::Orientation::Vertical, 4);
+            raw_card.add_css_class("untype-raw-box");
+
+            let raw_hdr = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            let raw_cap = gtk::Label::builder()
+                .label("Original transcription")
+                .halign(gtk::Align::Start)
+                .hexpand(true)
+                .css_classes(["caption", "dim-label"])
+                .build();
+            let copy_raw_btn = gtk::Button::builder()
+                .icon_name("edit-copy-symbolic")
+                .tooltip_text("Copy original text")
+                .css_classes(["flat"])
+                .build();
+            {
+                let raw_owned = entry.transcription_text.clone();
+                let ctx_c = ctx.clone();
+                copy_raw_btn.connect_clicked(move |btn| {
+                    btn.clipboard().set_text(&raw_owned);
+                    ctx_c.toast("Copied original text");
+                });
+            }
+            raw_hdr.append(&raw_cap);
+            raw_hdr.append(&copy_raw_btn);
+            raw_card.append(&raw_hdr);
+
+            let raw_lbl = gtk::Label::builder()
+                .halign(gtk::Align::Start)
+                .xalign(0.0)
+                .wrap(true)
+                .selectable(true)
+                .css_classes(["dim-label"])
+                .build();
+            if !search_query.trim().is_empty() {
+                raw_lbl.set_markup(&highlight_search_markup(
+                    &entry.transcription_text,
+                    search_query,
+                    dark,
+                ));
+            } else {
+                raw_lbl.set_text(&entry.transcription_text);
+            }
+            raw_card.append(&raw_lbl);
+            raw_rev.set_child(Some(&raw_card));
+            outer.append(&raw_rev);
+
+            {
+                let raw_rev_c = raw_rev.clone();
+                let chev_c = chev.clone();
+                let btn_lbl_c = btn_lbl.clone();
+                toggle_btn.connect_toggled(move |btn| {
+                    let active = btn.is_active();
+                    raw_rev_c.set_reveal_child(active);
+                    chev_c.set_icon_name(Some(if active {
+                        "pan-down-symbolic"
+                    } else {
+                        "pan-end-symbolic"
+                    }));
+                    btn_lbl_c.set_text(if active {
+                        "Hide original"
+                    } else {
+                        "Show original"
+                    });
+                });
+            }
+
+            // Auto-expand original text when the user's search matched the raw
+            // transcript rather than the polished text.
+            if !search_query.trim().is_empty()
+                && query_matches(raw_text, search_query)
+                && !query_matches(polished, search_query)
+            {
+                toggle_btn.set_active(true);
+            }
+        }
+    }
+
+    // Expand-on-play seekable audio bar (Option B — symmetric padding, rounded-rect .flat buttons)
+    let player_handle = header_play_btn.map(|hdr_play_btn| {
+        let initial_dur = audio_dur_secs.unwrap_or(1.0).max(0.1);
+        let revealer = gtk::Revealer::builder()
+            .transition_type(gtk::RevealerTransitionType::SlideDown)
+            .transition_duration(160)
+            .reveal_child(false)
+            .build();
+
+        let bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        bar.add_css_class("untype-audio-bar");
+
+        let bar_play_btn = gtk::Button::builder()
+            .icon_name("media-playback-pause-symbolic")
+            .tooltip_text("Pause")
+            .css_classes(["flat"])
+            .build();
+        bar.append(&bar_play_btn);
+
+        let cur_lbl = gtk::Label::builder()
+            .label("0:00")
+            .valign(gtk::Align::Center)
+            .css_classes(["caption", "dim-label", "untype-tabular"])
+            .build();
+        bar.append(&cur_lbl);
+
+        let adj = gtk::Adjustment::new(0.0, 0.0, initial_dur, 0.25, 2.0, 0.0);
+        let scale = gtk::Scale::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .adjustment(&adj)
+            .draw_value(false)
+            .hexpand(true)
+            .css_classes(["untype-audio-scale"])
+            .build();
+        bar.append(&scale);
+
+        let dur_lbl = gtk::Label::builder()
+            .label(format_duration(audio_dur_secs.unwrap_or(0.0)))
+            .valign(gtk::Align::Center)
+            .css_classes(["caption", "dim-label", "untype-tabular"])
+            .build();
+        bar.append(&dur_lbl);
+
+        let stop_btn = gtk::Button::builder()
+            .icon_name("media-playback-stop-symbolic")
+            .tooltip_text("Stop")
+            .css_classes(["flat"])
+            .build();
+        bar.append(&stop_btn);
+
+        revealer.set_child(Some(&bar));
+        outer.append(&revealer);
+
+        let syncing = Rc::new(Cell::new(false));
+        let seeking_until: Rc<Cell<Option<Instant>>> = Rc::new(Cell::new(None));
+
+        {
+            let player = ctx.core.recording_player.clone();
+            let app = ctx.core.app.clone();
+            let id = entry.id;
+            let path_c = wav_path.clone();
+            bar_play_btn.connect_clicked(move |_| {
+                player.toggle(&app, id, path_c.clone());
+            });
+        }
+        {
+            let player = ctx.core.recording_player.clone();
+            let id = entry.id;
+            stop_btn.connect_clicked(move |_| {
+                player.stop_if_entry(id);
+            });
+        }
+        {
+            let player = ctx.core.recording_player.clone();
+            let id = entry.id;
+            let syncing_c = syncing.clone();
+            let seeking_c = seeking_until.clone();
+            let cur_lbl_c = cur_lbl.clone();
+            let adj_c = adj.clone();
+            scale.connect_change_value(move |_scale, _scroll, val| {
+                if !syncing_c.get() {
+                    let clamped = val.clamp(0.0, adj_c.upper().max(0.0));
+                    seeking_c.set(Some(Instant::now() + Duration::from_millis(160)));
+                    cur_lbl_c.set_text(&format_position(clamped));
+                    player.seek(id, clamped);
+                }
+                glib::Propagation::Proceed
+            });
+        }
+
+        PlaybackRowHandle {
+            entry_id: entry.id,
+            duration_secs: audio_dur_secs.unwrap_or(0.0),
+            header_play_btn: hdr_play_btn,
+            bar_play_btn,
+            revealer,
+            cur_lbl,
+            dur_lbl,
+            adj,
+            syncing,
+            seeking_until,
+        }
+    });
+
     row.set_child(Some(&outer));
-    row
+    (row, player_handle)
+}
+
+fn format_position(secs: f64) -> String {
+    let total = secs.max(0.0).floor() as u64;
+    format!("{}:{:02}", total / 60, total % 60)
+}
+
+fn format_duration(secs: f64) -> String {
+    let total = if secs > 0.0 {
+        secs.round().max(1.0) as u64
+    } else {
+        0
+    };
+    format!("{}:{:02}", total / 60, total % 60)
+}
+
+fn query_matches(text: &str, query: &str) -> bool {
+    let lower = text.to_lowercase();
+    query
+        .split_whitespace()
+        .map(|t| t.to_lowercase())
+        .filter(|t| !t.is_empty())
+        .any(|tok| lower.contains(&tok))
 }
 
 fn show_edit_dialog(ctx: &UiContext, entry_id: i64, current: &str) {
@@ -701,5 +1063,21 @@ mod tests {
         let m = highlight_search_markup("A & B", "   ", false);
         assert_eq!(m, "A &amp; B");
     }
-}
 
+    #[test]
+    fn formats_playback_position_and_duration_cleanly() {
+        assert_eq!(format_position(0.0), "0:00");
+        assert_eq!(format_position(9.9), "0:09");
+        assert_eq!(format_position(65.2), "1:05");
+        assert_eq!(format_duration(0.0), "0:00");
+        assert_eq!(format_duration(0.4), "0:01");
+        assert_eq!(format_duration(18.2), "0:18");
+        assert_eq!(format_duration(125.6), "2:06");
+    }
+
+    #[test]
+    fn query_matches_is_case_insensitive_and_token_based() {
+        assert!(query_matches("uh let's test the HUD", "hud"));
+        assert!(!query_matches("polished sentence", "uh"));
+    }
+}
