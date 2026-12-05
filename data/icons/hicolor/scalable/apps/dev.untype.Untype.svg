@@ -1,17 +1,92 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#3584e4"/>
+    <linearGradient id="kb_edge" gradientUnits="userSpaceOnUse" x1="8" y1="90" x2="120" y2="90">
+      <stop offset="0%" stop-color="#5e5c64"/>
+      <stop offset="5%" stop-color="#9a9996"/>
+      <stop offset="10%" stop-color="#3d3846"/>
+      <stop offset="90%" stop-color="#241f31"/>
+      <stop offset="95%" stop-color="#77767b"/>
+      <stop offset="100%" stop-color="#5e5c64"/>
+    </linearGradient>
+    <linearGradient id="badge_edge" gradientUnits="userSpaceOnUse" x1="20" y1="56" x2="108" y2="56">
+      <stop offset="0%" stop-color="#0b5d52"/>
+      <stop offset="11%" stop-color="#57e389"/>
+      <stop offset="25%" stop-color="#1e8f6b"/>
+      <stop offset="76%" stop-color="#1c71d8"/>
+      <stop offset="90%" stop-color="#89b8f3"/>
+      <stop offset="100%" stop-color="#124991"/>
+    </linearGradient>
+    <linearGradient id="badge_top" gradientUnits="userSpaceOnUse" x1="20" y1="12" x2="108" y2="74">
+      <stop offset="0%" stop-color="#2ec27e"/>
+      <stop offset="52%" stop-color="#1e9478"/>
       <stop offset="100%" stop-color="#1c71d8"/>
     </linearGradient>
-    <linearGradient id="mic" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#ffffff"/>
-      <stop offset="100%" stop-color="#deddda"/>
-    </linearGradient>
+    <clipPath id="kb_clip">
+      <rect x="8" y="56" width="112" height="56" rx="14"/>
+    </clipPath>
   </defs>
-  <rect x="12" y="12" width="104" height="104" rx="26" fill="url(#bg)"/>
-  <rect x="52" y="28" width="24" height="44" rx="12" fill="url(#mic)"/>
-  <path d="M38 60a26 26 0 0 0 52 0" fill="none" stroke="#ffffff" stroke-width="7" stroke-linecap="round"/>
-  <line x1="64" y1="86" x2="64" y2="100" stroke="#ffffff" stroke-width="7" stroke-linecap="round"/>
-  <line x1="48" y1="100" x2="80" y2="100" stroke="#ffffff" stroke-width="7" stroke-linecap="round"/>
+  <!-- Keyboard outer border (+6px extrusion, rx=14) -->
+  <rect x="8" y="62" width="112" height="56" rx="14" fill="url(#kb_edge)"/>
+  <rect x="8" y="56" width="112" height="56" rx="14" fill="#5e5c64"/>
+  <!-- Recessed light plate between keys -->
+  <rect x="14" y="62" width="100" height="44" rx="8" fill="#c0bfbc"/>
+  <!-- Vermilion-orange Esc keycap -->
+  <rect x="18" y="68" width="12" height="10" rx="2.8" fill="#a83b00"/>
+  <rect x="18" y="66" width="12" height="10" rx="2.8" fill="#ff7800"/>
+  <!-- Charcoal keycap lower bevels -->
+  <g fill="#18151f">
+    <rect x="33" y="68" width="12" height="10" rx="2.8"/>
+    <rect x="48" y="68" width="12" height="10" rx="2.8"/>
+    <rect x="63" y="68" width="12" height="10" rx="2.8"/>
+    <rect x="78" y="68" width="12" height="10" rx="2.8"/>
+    <rect x="93" y="68" width="17" height="10" rx="2.8"/>
+    <rect x="18" y="82" width="16" height="10" rx="2.8"/>
+    <rect x="37" y="82" width="12" height="10" rx="2.8"/>
+    <rect x="52" y="82" width="12" height="10" rx="2.8"/>
+    <rect x="67" y="82" width="12" height="10" rx="2.8"/>
+    <rect x="82" y="82" width="12" height="10" rx="2.8"/>
+    <rect x="97" y="82" width="13" height="10" rx="2.8"/>
+    <rect x="18" y="96" width="15" height="7" rx="2.5"/>
+    <rect x="95" y="96" width="15" height="7" rx="2.5"/>
+  </g>
+  <!-- Charcoal keycap top faces -->
+  <g fill="#3d3846">
+    <rect x="33" y="66" width="12" height="10" rx="2.8"/>
+    <rect x="48" y="66" width="12" height="10" rx="2.8"/>
+    <rect x="63" y="66" width="12" height="10" rx="2.8"/>
+    <rect x="78" y="66" width="12" height="10" rx="2.8"/>
+    <rect x="93" y="66" width="17" height="10" rx="2.8"/>
+    <rect x="18" y="80" width="16" height="10" rx="2.8"/>
+    <rect x="37" y="80" width="12" height="10" rx="2.8"/>
+    <rect x="52" y="80" width="12" height="10" rx="2.8"/>
+    <rect x="67" y="80" width="12" height="10" rx="2.8"/>
+    <rect x="82" y="80" width="12" height="10" rx="2.8"/>
+    <rect x="97" y="80" width="13" height="10" rx="2.8"/>
+    <rect x="18" y="94" width="15" height="7" rx="2.5"/>
+    <rect x="95" y="94" width="15" height="7" rx="2.5"/>
+  </g>
+  <!-- Vermilion-orange spacebar -->
+  <rect x="36" y="96" width="56" height="7" rx="2.5" fill="#a83b00"/>
+  <rect x="36" y="94" width="56" height="7" rx="2.5" fill="#ff7800"/>
+  <!-- Cast shadow clipped onto keyboard deck -->
+  <g clip-path="url(#kb_clip)">
+    <path d="M 36 22 H 92 A 16 16 0 0 1 108 38 V 62 A 16 16 0 0 1 92 78 H 75 L 64 90 L 53 78 H 36 A 16 16 0 0 1 20 62 V 38 A 16 16 0 0 1 36 22 Z"
+          fill="#000000" opacity="0.28"/>
+  </g>
+  <!-- Floating speech badge (+6px extrusion) -->
+  <path d="M 36 16 H 92 A 16 16 0 0 1 108 32 V 56 A 16 16 0 0 1 92 72 H 75 L 64 84 L 53 72 H 36 A 16 16 0 0 1 20 56 V 32 A 16 16 0 0 1 36 16 Z"
+        fill="url(#badge_edge)"/>
+  <path d="M 36 10 H 92 A 16 16 0 0 1 108 26 V 50 A 16 16 0 0 1 92 66 H 75 L 64 78 L 53 66 H 36 A 16 16 0 0 1 20 50 V 26 A 16 16 0 0 1 36 10 Z"
+        fill="url(#badge_top)"/>
+  <path d="M 38 11.5 H 90" stroke="#ffffff" stroke-opacity="0.34" stroke-width="1.6" stroke-linecap="round"/>
+  <!-- Waveform bars -->
+  <g fill="#ffffff">
+    <rect x="33" y="32" width="7" height="14" rx="3.5" opacity="0.88"/>
+    <rect x="44" y="24" width="7" height="30" rx="3.5"/>
+    <rect x="55" y="19" width="7" height="40" rx="3.5"/>
+    <rect x="66" y="27" width="7" height="24" rx="3.5"/>
+    <rect x="77" y="23" width="7" height="32" rx="3.5"/>
+    <rect x="88" y="33" width="7" height="12" rx="3.5" opacity="0.88"/>
+  </g>
 </svg>

@@ -3,6 +3,7 @@
 /transcribe-libs/
 /crates/*/transcribe-libs/
 /build/
+/data/icons/alternates/
 *.swp
 *.swo
 .DS_Store
