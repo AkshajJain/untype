@@ -1,11 +1,12 @@
 //! Standard Linux StatusNotifierItem system tray via `ksni`
 //! (works on GNOME AppIndicator, KDE Plasma, Waybar, and X11).
 //!
-//! Uses crisp native Adwaita symbolic icons so the tray integrates seamlessly
-//! with the GNOME top bar while clearly distinguishing every state:
-//! - Idle:         `microphone-sensitivity-low-symbolic` (hollow standby mic)
-//! - Listening:    `audio-input-microphone-symbolic` (solid active mic)
-//! - Transcribing: `content-loading-symbolic` (native three-dot indicator)
+//! Uses bundled 16x16 GNOME symbolic icons installed under
+//! `icons/hicolor/symbolic/apps/` so every state integrates cleanly with the
+//! top bar across desktops:
+//! - Idle:         `untype-idle-symbolic` (hollow standby mic)
+//! - Listening:    `untype-listening-symbolic` (hearing ear)
+//! - Transcribing: `untype-transcribing-symbolic` (augmented brain)
 
 use ksni::blocking::TrayMethods;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -26,9 +27,9 @@ struct UntypeTray {
 
 fn tray_icon_name(state: TrayIconState) -> &'static str {
     match state {
-        TrayIconState::Idle => "microphone-sensitivity-low-symbolic",
-        TrayIconState::Recording => "audio-input-microphone-symbolic",
-        TrayIconState::Transcribing => "content-loading-symbolic",
+        TrayIconState::Idle => "untype-idle-symbolic",
+        TrayIconState::Recording => "untype-listening-symbolic",
+        TrayIconState::Transcribing => "untype-transcribing-symbolic",
     }
 }
 

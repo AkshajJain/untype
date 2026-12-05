@@ -52,6 +52,9 @@ package() {
   install -Dm644 data/dev.untype.Untype.desktop "$pkgdir/usr/share/applications/dev.untype.Untype.desktop"
   install -Dm644 data/dev.untype.Untype.metainfo.xml "$pkgdir/usr/share/metainfo/dev.untype.Untype.metainfo.xml"
   install -Dm644 data/icons/hicolor/scalable/apps/dev.untype.Untype.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/dev.untype.Untype.svg"
+  install -Dm644 data/icons/hicolor/symbolic/apps/untype-idle-symbolic.svg "$pkgdir/usr/share/icons/hicolor/symbolic/apps/untype-idle-symbolic.svg"
+  install -Dm644 data/icons/hicolor/symbolic/apps/untype-listening-symbolic.svg "$pkgdir/usr/share/icons/hicolor/symbolic/apps/untype-listening-symbolic.svg"
+  install -Dm644 data/icons/hicolor/symbolic/apps/untype-transcribing-symbolic.svg "$pkgdir/usr/share/icons/hicolor/symbolic/apps/untype-transcribing-symbolic.svg"
   install -dm755 "$pkgdir/usr/share/gnome-shell/extensions/untype-shell@untype.dev"
   cp -a extensions/untype-shell/*.js extensions/untype-shell/metadata.json \
     "$pkgdir/usr/share/gnome-shell/extensions/untype-shell@untype.dev/"
