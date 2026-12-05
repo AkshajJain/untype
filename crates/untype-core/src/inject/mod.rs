@@ -41,17 +41,25 @@ impl IbusInjectorState {
 
     /// Acquire the focused IBus field, commit `text`, and release cleanly.
     ///
-    /// Automatically prepends a compatibility space when surrounding text
-    /// indicates a previous word without trailing whitespace (matching Myna).
-    pub fn commit_text_blocking(&self, text: &str) -> Result<(), InjectError> {
+    /// When `auto_leading_space` is enabled, prepends a compatibility space if
+    /// IBus surrounding text reports a preceding word character without whitespace.
+    pub fn commit_text_blocking(
+        &self,
+        text: &str,
+        auto_leading_space: bool,
+    ) -> Result<(), InjectError> {
         let inner = self.inner.clone();
         let owned = text.to_string();
         async_runtime::block_on(async move {
             let mut injector = inner.lock().await;
             let mut target = injector.acquire().await?;
-            let commit_text = match target.char_before_cursor() {
-                Some(prev) if needs_leading_space(prev, &owned) => format!(" {owned}"),
-                _ => owned,
+            let commit_text = if auto_leading_space {
+                match target.char_before_cursor() {
+                    Some(prev) if needs_leading_space(prev, &owned) => format!(" {owned}"),
+                    _ => owned,
+                }
+            } else {
+                owned
             };
             let res = target.commit(&commit_text).await;
             let rel = target.release().await;
@@ -66,16 +74,38 @@ fn needs_leading_space(prev: char, next: &str) -> bool {
     let Some(first) = next.chars().next() else {
         return false;
     };
-    if prev.is_whitespace() || first.is_whitespace() {
+    if prev.is_whitespace() || prev.is_control() || first.is_whitespace() {
         return false;
     }
-    if matches!(prev, '(' | '[' | '{' | '"' | '\'' | '/' | '-' | '\n') {
+    // Rich-text / contenteditable fields (Chromium, Electron, GTK) often place
+    // object-replacement or zero-width chars at new-line/block boundaries.
+    if matches!(
+        prev,
+        '(' | '[' | '{' | '"' | '\'' | '/' | '-' | '\n' | '\r' | '\u{200B}' | '\u{200C}'
+            | '\u{200D}' | '\u{FEFF}' | '\u{FFFC}'
+    ) {
         return false;
     }
     if matches!(first, '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '}') {
         return false;
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn leading_space_skips_whitespace_control_and_block_markers() {
+        assert!(needs_leading_space('.', "Hello"));
+        assert!(needs_leading_space('a', "world"));
+        assert!(!needs_leading_space(' ', "Hello"));
+        assert!(!needs_leading_space('\n', "Hello"));
+        assert!(!needs_leading_space('\u{FFFC}', "Hello"));
+        assert!(!needs_leading_space('\u{200B}', "Hello"));
+        assert!(!needs_leading_space('a', ".next"));
+    }
 }
 
 /// Lightweight log macro matching Myna's `myna_core::dbg_log!` so `ibus.rs`

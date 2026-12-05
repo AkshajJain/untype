@@ -1008,7 +1008,7 @@ fn paste_as_configured(
     match paste_method {
         PasteMethod::IBus => {
             let ibus = app_handle.state::<IbusInjectorState>().inner().clone();
-            match ibus.commit_text_blocking(&text) {
+            match ibus.commit_text_blocking(&text, settings.auto_leading_space) {
                 Ok(()) => {}
                 Err(InjectError::SecureField) => {
                     return Err("Refusing to dictate into a password or secure field".into());

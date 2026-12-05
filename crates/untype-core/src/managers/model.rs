@@ -1841,6 +1841,7 @@ impl ModelManager {
                 model.is_downloading = true;
             }
         }
+        let _ = self.app_handle.emit("model-download-started", &model_id);
 
         // Register a cancellation token so `cancel_download` can abort this
         // transfer promptly. The guard removes it on every exit path.
@@ -2303,6 +2304,7 @@ impl ModelManager {
                 model.is_downloading = true;
             }
         }
+        let _ = self.app_handle.emit("model-download-started", model_id);
 
         // Create cancellation token for this download
         let cancel_token = CancellationToken::new();

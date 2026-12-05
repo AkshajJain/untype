@@ -383,9 +383,18 @@ impl MainWindow {
                                 models_ev.update_download_progress(id, pct);
                             }
                         }
-                        "model-download-complete"
-                        | "model-download-cancelled"
-                        | "model-state-changed"
+                        "model-download-started" => {
+                            models_ev.refresh();
+                        }
+                        "model-download-complete" | "model-download-cancelled" => {
+                            if let Some(id) = ev.payload.as_str() {
+                                models_ev.clear_download_progress(id);
+                            }
+                            models_ev.refresh();
+                            general_ev.refresh();
+                            refresh_sb();
+                        }
+                        "model-state-changed"
                         | "models-changed"
                         | "settings-changed" => {
                             models_ev.refresh();

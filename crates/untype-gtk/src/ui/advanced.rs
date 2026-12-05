@@ -403,6 +403,18 @@ impl AdvancedPage {
         });
         tr_group.add(&filler_row);
 
+        let lead_space_row = adw::SwitchRow::builder()
+            .title("Smart leading space (IBus)")
+            .subtitle("Insert a space before dictation when IBus detects preceding text without whitespace")
+            .active(s.auto_leading_space)
+            .build();
+        let c = ctx.core.clone();
+        lead_space_row.connect_active_notify(move |r| {
+            let on = r.is_active();
+            c.update_settings(|cfg| cfg.auto_leading_space = on);
+        });
+        tr_group.add(&lead_space_row);
+
         let space_row = adw::SwitchRow::builder()
             .title("Append trailing space")
             .subtitle("Add a space after each dictation for continuous writing")

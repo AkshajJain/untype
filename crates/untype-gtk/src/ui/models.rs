@@ -6,16 +6,27 @@ use gtk4 as gtk;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use untype_core::context::async_runtime;
 use untype_core::managers::model::ModelInfo;
 use untype_core::paths;
+use untype_core::Emitter;
 
 use crate::ui::{format_bytes, make_badge, UiContext, CONTENT_MAX_WIDTH};
 
 const COL_GAP: i32 = 12;
+
+/// Live widgets for an in-progress model download so progress events redraw
+/// the circular progress ring and subtitle without rebuilding the table.
+struct DownloadRowHandles {
+    fraction: Rc<Cell<f64>>,
+    ring: gtk::DrawingArea,
+    button: gtk::Button,
+    subtitle: gtk::Label,
+    size_text: String,
+}
 
 /// Horizontal `SizeGroup`s shared between the table header and every row so
 /// every column lines up to the exact pixel regardless of system font or DPI.
@@ -43,7 +54,8 @@ impl TableColumns {
 pub struct ModelsPage {
     pub widget: gtk::Box,
     refresh_fn: Rc<dyn Fn()>,
-    progress_bars: Rc<RefCell<HashMap<String, gtk::ProgressBar>>>,
+    downloads: Rc<RefCell<HashMap<String, DownloadRowHandles>>>,
+    last_progress: Rc<RefCell<HashMap<String, f64>>>,
 }
 
 impl ModelsPage {
@@ -130,13 +142,16 @@ impl ModelsPage {
         scrolled.set_child(Some(&table_clamp));
         root.append(&scrolled);
 
-        let progress_bars: Rc<RefCell<HashMap<String, gtk::ProgressBar>>> =
+        let downloads: Rc<RefCell<HashMap<String, DownloadRowHandles>>> =
+            Rc::new(RefCell::new(HashMap::new()));
+        let last_progress: Rc<RefCell<HashMap<String, f64>>> =
             Rc::new(RefCell::new(HashMap::new()));
 
         let refresh_fn: Rc<dyn Fn()> = {
             let ctx = ctx.clone();
             let list_box = list_box.clone();
-            let progress_bars = progress_bars.clone();
+            let downloads = downloads.clone();
+            let last_progress = last_progress.clone();
             let search_entry = search_entry.clone();
             let live_toggle = live_toggle.clone();
             let translate_toggle = translate_toggle.clone();
@@ -146,7 +161,7 @@ impl ModelsPage {
                 while let Some(child) = list_box.first_child() {
                     list_box.remove(&child);
                 }
-                progress_bars.borrow_mut().clear();
+                downloads.borrow_mut().clear();
 
                 let selected_id = ctx.core.settings().selected_model;
                 let query = search_entry.text().trim().to_lowercase();
@@ -216,8 +231,15 @@ impl ModelsPage {
                 if !yours.is_empty() {
                     list_box.append(&build_section_row("YOUR MODELS", false));
                     for m in &yours {
-                        let row =
-                            build_model_row(&ctx, m, m.id == selected_id, &progress_bars, &cols);
+                        let initial_pct = last_progress.borrow().get(&m.id).copied().unwrap_or(0.0);
+                        let row = build_model_row(
+                            &ctx,
+                            m,
+                            m.id == selected_id,
+                            initial_pct,
+                            &downloads,
+                            &cols,
+                        );
                         list_box.append(&row);
                     }
                 }
@@ -225,7 +247,9 @@ impl ModelsPage {
                 if !available.is_empty() {
                     list_box.append(&build_section_row("AVAILABLE MODELS", !yours.is_empty()));
                     for m in &available {
-                        let row = build_model_row(&ctx, m, false, &progress_bars, &cols);
+                        let initial_pct = last_progress.borrow().get(&m.id).copied().unwrap_or(0.0);
+                        let row =
+                            build_model_row(&ctx, m, false, initial_pct, &downloads, &cols);
                         list_box.append(&row);
                     }
                 }
@@ -276,7 +300,8 @@ impl ModelsPage {
         Self {
             widget: root,
             refresh_fn,
-            progress_bars,
+            downloads,
+            last_progress,
         }
     }
 
@@ -284,10 +309,37 @@ impl ModelsPage {
         (self.refresh_fn)();
     }
 
+    pub fn clear_download_progress(&self, model_id: &str) {
+        self.last_progress.borrow_mut().remove(model_id);
+    }
+
     pub fn update_download_progress(&self, model_id: &str, percentage: f64) {
-        if let Some(bar) = self.progress_bars.borrow().get(model_id) {
-            bar.set_fraction((percentage / 100.0).clamp(0.0, 1.0));
-            bar.set_text(Some(&format!("{percentage:.0}%")));
+        let clamped = percentage.clamp(0.0, 100.0);
+        self.last_progress
+            .borrow_mut()
+            .insert(model_id.to_string(), clamped);
+
+        let updated = {
+            let map = self.downloads.borrow();
+            if let Some(h) = map.get(model_id) {
+                h.fraction.set(clamped / 100.0);
+                h.ring.queue_draw();
+                h.button.set_tooltip_text(Some(&format!(
+                    "Downloading {:.0}% — Click to cancel",
+                    clamped
+                )));
+                h.subtitle
+                    .set_text(&format_download_line(clamped, &h.size_text));
+                true
+            } else {
+                false
+            }
+        };
+
+        // If progress arrived before the row switched into its downloading state,
+        // rebuild once so the progress ring appears immediately.
+        if !updated {
+            (self.refresh_fn)();
         }
     }
 }
@@ -305,13 +357,23 @@ fn select_model(ctx: &UiContext, id: &str, name: &str) {
 
 fn start_download(ctx: &UiContext, id: &str, name: &str) {
     let mm = ctx.core.model_manager.clone();
+    let app = ctx.core.app.clone();
     let id_owned = id.to_string();
     ctx.toast(&format!("Downloading {name}…"));
     async_runtime::spawn(async move {
         if let Err(e) = mm.download_model(&id_owned).await {
             log::error!("Model download failed for {id_owned}: {e}");
+            let _ = app.emit("models-changed", ());
         }
     });
+}
+
+fn format_download_line(percentage: f64, size_text: &str) -> String {
+    if size_text == "—" {
+        format!("Downloading… {:.0}%", percentage)
+    } else {
+        format!("Downloading… {:.0}% of {size_text}", percentage)
+    }
 }
 
 fn make_col_cell(
@@ -391,7 +453,8 @@ fn build_model_row(
     ctx: &UiContext,
     m: &ModelInfo,
     is_selected: bool,
-    progress_bars: &Rc<RefCell<HashMap<String, gtk::ProgressBar>>>,
+    initial_pct: f64,
+    downloads: &Rc<RefCell<HashMap<String, DownloadRowHandles>>>,
     cols: &TableColumns,
 ) -> gtk::ListBoxRow {
     let row = gtk::ListBoxRow::new();
@@ -406,9 +469,9 @@ fn build_model_row(
 
     // 1. Left status mark
     let mark_widget: gtk::Widget = if m.is_downloading {
-        let spinner = gtk::Spinner::new();
-        spinner.set_spinning(true);
-        spinner.upcast()
+        let icon = gtk::Image::from_icon_name("folder-download-symbolic");
+        icon.add_css_class("accent");
+        icon.upcast()
     } else if is_selected {
         let icon = gtk::Image::from_icon_name("radio-checked-symbolic");
         icon.add_css_class("accent");
@@ -455,13 +518,20 @@ fn build_model_row(
     }
     info_col.append(&title_line);
 
-    if m.is_downloading {
-        let pbar = gtk::ProgressBar::builder()
-            .show_text(true)
-            .margin_top(4)
-            .build();
-        progress_bars.borrow_mut().insert(m.id.clone(), pbar.clone());
-        info_col.append(&pbar);
+    let size_text = if m.size_mb > 0 {
+        format_bytes(m.size_mb * 1024 * 1024)
+    } else {
+        "—".to_string()
+    };
+
+    let sub_lbl = if m.is_downloading {
+        gtk::Label::builder()
+            .label(format_download_line(initial_pct, &size_text))
+            .halign(gtk::Align::Start)
+            .xalign(0.0)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .css_classes(["caption", "dim-label", "untype-tabular"])
+            .build()
     } else {
         let mut sub_parts = Vec::new();
         if m.supported_languages.len() > 1 {
@@ -472,15 +542,15 @@ fn build_model_row(
         if !m.description.is_empty() {
             sub_parts.push(m.description.clone());
         }
-        let sub_lbl = gtk::Label::builder()
+        gtk::Label::builder()
             .label(sub_parts.join(" · "))
             .halign(gtk::Align::Start)
             .xalign(0.0)
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .css_classes(["caption", "dim-label"])
-            .build();
-        info_col.append(&sub_lbl);
-    }
+            .build()
+    };
+    info_col.append(&sub_lbl);
     h.append(&info_col);
 
     // 3. Accuracy Grade Chip (centered inside shared `cols.accuracy` width)
@@ -501,29 +571,39 @@ fn build_model_row(
     h.append(&make_col_cell(&cols.speed, &spd_bar, gtk::Align::Center));
 
     // 5. Size column (right-aligned inside shared `cols.size` width)
-    let size_text = if m.size_mb > 0 {
-        format_bytes(m.size_mb * 1024 * 1024)
-    } else {
-        "—".to_string()
-    };
     let size_lbl = gtk::Label::builder()
         .label(&size_text)
         .css_classes(["caption", "dim-label", "untype-tabular"])
         .build();
     h.append(&make_col_cell(&cols.size, &size_lbl, gtk::Align::End));
 
-    // 6. Action slot (centered inside shared `cols.action` width)
+    // 6. Action slot (Progress Ring + Cancel while downloading / Delete / Download)
     let act_btn: gtk::Button = if m.is_downloading {
+        let fraction = Rc::new(Cell::new((initial_pct / 100.0).clamp(0.0, 1.0)));
+        let ring = build_progress_ring(fraction.clone());
         let cancel_btn = gtk::Button::builder()
-            .icon_name("process-stop-symbolic")
-            .tooltip_text("Cancel download")
-            .css_classes(["flat"])
+            .child(&ring)
+            .tooltip_text(format!(
+                "Downloading {:.0}% — Click to cancel",
+                initial_pct
+            ))
+            .css_classes(["flat", "circular"])
             .build();
         let mm = ctx.core.model_manager.clone();
         let id = m.id.clone();
         cancel_btn.connect_clicked(move |_| {
             let _ = mm.cancel_download(&id);
         });
+        downloads.borrow_mut().insert(
+            m.id.clone(),
+            DownloadRowHandles {
+                fraction,
+                ring,
+                button: cancel_btn.clone(),
+                subtitle: sub_lbl,
+                size_text,
+            },
+        );
         cancel_btn
     } else if m.is_downloaded {
         let del_btn = gtk::Button::builder()
@@ -565,6 +645,63 @@ fn build_model_row(
 
     row.set_child(Some(&h));
     row
+}
+
+/// Circular Cairo progress ring with a subtle centered stop square (replaces
+/// the Download button while a model is downloading).
+fn build_progress_ring(fraction: Rc<Cell<f64>>) -> gtk::DrawingArea {
+    let area = gtk::DrawingArea::builder()
+        .content_width(22)
+        .content_height(22)
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Center)
+        .build();
+
+    area.set_draw_func(move |_a, cr, w, h| {
+        let cx = w as f64 / 2.0;
+        let cy = h as f64 / 2.0;
+        let radius = (cx.min(cy) - 2.0).max(4.0);
+        let style = adw::StyleManager::default();
+        let accent = style.accent_color_rgba();
+        let is_dark = style.is_dark();
+
+        cr.set_line_width(2.4);
+        cr.set_line_cap(gtk::cairo::LineCap::Round);
+
+        // Background track ring
+        if is_dark {
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.16);
+        } else {
+            cr.set_source_rgba(0.0, 0.0, 0.0, 0.16);
+        }
+        cr.arc(cx, cy, radius, 0.0, std::f64::consts::TAU);
+        let _ = cr.stroke();
+
+        // Accent progress arc starting at 12 o'clock (minimum 6% notch while connecting)
+        let frac = fraction.get().clamp(0.06, 1.0);
+        let start = -std::f64::consts::FRAC_PI_2;
+        let end = start + std::f64::consts::TAU * frac;
+        cr.set_source_rgba(
+            accent.red() as f64,
+            accent.green() as f64,
+            accent.blue() as f64,
+            0.98,
+        );
+        cr.arc(cx, cy, radius, start, end);
+        let _ = cr.stroke();
+
+        // Subtle centered stop square so clicking the ring to cancel is obvious
+        let sq = 5.5;
+        if is_dark {
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.72);
+        } else {
+            cr.set_source_rgba(0.0, 0.0, 0.0, 0.65);
+        }
+        cr.rectangle(cx - sq / 2.0, cy - sq / 2.0, sq, sq);
+        let _ = cr.fill();
+    });
+
+    area
 }
 
 fn accuracy_grade(score: f32, is_custom: bool) -> (&'static str, &'static str) {

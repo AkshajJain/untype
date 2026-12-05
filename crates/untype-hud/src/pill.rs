@@ -3,8 +3,8 @@
 //! - Live mode: fixed `400 × 96` card with a 2-line auto-scrolling transcript
 //!   area on top and the 9-bar reactive waveform centered at the bottom.
 //! - Minimal mode: compact centered waveform pill (`148 × 40`).
-//! - Redundant "Listening" text is omitted; status text only appears for
-//!   Starting / Loading / Transcribing / Polishing / Notices.
+//! - Waveform only — no redundant status labels beside the waveform (only
+//!   error/warning notices show text).
 
 use gtk4 as gtk;
 use gtk4::glib;
@@ -46,33 +46,16 @@ fn classify_hud_state(st: &HudState) -> (bool, AnimMode, String) {
     }
     match st.state.as_str() {
         "recording" | "streaming" => {
-            if !st.capture_ready {
-                let lbl = if st.model_loading {
-                    "Loading model…"
-                } else {
-                    "Starting…"
-                };
-                (false, AnimMode::Arming, lbl.to_string())
+            let mode = if !st.capture_ready {
+                AnimMode::Arming
             } else {
-                // Omit redundant "Listening" label; only show text if model is still loading.
-                let lbl = if st.model_loading {
-                    "Loading model…"
-                } else {
-                    ""
-                };
-                (false, AnimMode::Waveform, lbl.to_string())
-            }
-        }
-        "transcribing" => {
-            let lbl = if st.work_kind == "polishing" {
-                "Polishing…"
-            } else {
-                "Transcribing…"
+                AnimMode::Waveform
             };
-            (false, AnimMode::Working, lbl.to_string())
+            (false, mode, String::new())
         }
-        "processing" | "polishing" => (false, AnimMode::Working, "Polishing…".to_string()),
-        "loading" => (false, AnimMode::Working, "Loading model…".to_string()),
+        "transcribing" | "processing" | "polishing" | "loading" => {
+            (false, AnimMode::Working, String::new())
+        }
         "notice" | "live_notice" => {
             let msg = if st.notice_message.is_empty() {
                 "Notice".to_string()
@@ -390,25 +373,34 @@ mod tests {
     }
 
     #[test]
-    fn listening_omits_redundant_text_while_processing_shows_status() {
-        let st = HudState {
-            state: "streaming".into(),
-            capture_ready: true,
-            ..Default::default()
-        };
-        let (hidden, mode, lbl) = classify_hud_state(&st);
-        assert!(!hidden);
-        assert_eq!(mode, AnimMode::Waveform);
-        assert!(lbl.is_empty());
+    fn non_notice_states_omit_redundant_waveform_text() {
+        for (state, ready, expected_mode) in [
+            ("recording", false, AnimMode::Arming),
+            ("streaming", true, AnimMode::Waveform),
+            ("transcribing", true, AnimMode::Working),
+            ("processing", true, AnimMode::Working),
+            ("loading", false, AnimMode::Working),
+        ] {
+            let st = HudState {
+                state: state.into(),
+                capture_ready: ready,
+                ..Default::default()
+            };
+            let (hidden, mode, lbl) = classify_hud_state(&st);
+            assert!(!hidden, "state {state} should be visible");
+            assert_eq!(mode, expected_mode);
+            assert!(lbl.is_empty(), "state {state} should have no label text");
+        }
 
-        let st_proc = HudState {
-            state: "processing".into(),
+        let notice = HudState {
+            state: "notice".into(),
+            notice_message: "No microphone found".into(),
             ..Default::default()
         };
-        let (hidden, mode, lbl) = classify_hud_state(&st_proc);
+        let (hidden, mode, lbl) = classify_hud_state(&notice);
         assert!(!hidden);
-        assert_eq!(mode, AnimMode::Working);
-        assert_eq!(lbl, "Polishing…");
+        assert_eq!(mode, AnimMode::Notice);
+        assert_eq!(lbl, "No microphone found");
     }
 
     #[test]
