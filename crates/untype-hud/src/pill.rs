@@ -87,10 +87,18 @@ fn format_transcript_markup(committed: &str, tentative: &str) -> String {
     }
 }
 
+fn should_use_live_layout(st: &HudState) -> bool {
+    st.overlay_style == "live"
+        && (st.state == "streaming"
+            || !st.committed_text.trim().is_empty()
+            || !st.tentative_text.trim().is_empty())
+}
+
 pub struct HudPill {
     shell: gtk::Box,
     live_scroll: gtk::ScrolledWindow,
     transcript_label: gtk::Label,
+    bottom_row: gtk::Box,
     waveform: gtk::DrawingArea,
     status_label: gtk::Label,
     bars_target: Rc<RefCell<[f64; BAR_COUNT]>>,
@@ -234,6 +242,7 @@ impl HudPill {
             shell,
             live_scroll,
             transcript_label,
+            bottom_row,
             waveform,
             status_label,
             bars_target,
@@ -281,13 +290,15 @@ impl HudPill {
         let layout = if mode == AnimMode::Notice {
             self.shell.add_css_class("untype-hud-notice");
             self.live_scroll.set_visible(false);
+            self.bottom_row.set_vexpand(true);
             self.transcript_label.set_text("");
             HudLayout::Notice
-        } else if st.overlay_style == "live" {
+        } else if should_use_live_layout(st) {
             // Fixed-size Live card from the very first frame (2-line transcript
             // viewport + bottom-center waveform) — never resizes mid-dictation.
             self.shell.add_css_class("untype-hud-live");
             self.live_scroll.set_visible(true);
+            self.bottom_row.set_vexpand(false);
             let markup = format_transcript_markup(&st.committed_text, &st.tentative_text);
             if markup.is_empty() {
                 self.transcript_label.set_text("");
@@ -297,7 +308,10 @@ impl HudPill {
             }
             HudLayout::Live
         } else {
+            // Compact waveform pill when overlay_style is "minimal" or the
+            // active model does not stream live preview text (state="recording").
             self.live_scroll.set_visible(false);
+            self.bottom_row.set_vexpand(true);
             self.transcript_label.set_text("");
             HudLayout::Minimal
         };
@@ -410,5 +424,39 @@ mod tests {
             m,
             "Hello &amp; world <span alpha='62%' style='italic'>&lt;next&gt;</span>"
         );
+    }
+
+    #[test]
+    fn non_streaming_recording_falls_back_to_compact_pill_even_in_live_style() {
+        let batch_rec = HudState {
+            state: "recording".into(),
+            overlay_style: "live".into(),
+            ..Default::default()
+        };
+        assert!(!should_use_live_layout(&batch_rec));
+
+        let streaming_rec = HudState {
+            state: "streaming".into(),
+            overlay_style: "live".into(),
+            ..Default::default()
+        };
+        assert!(should_use_live_layout(&streaming_rec));
+
+        // While polishing right after a streaming dictation, keep the Live card visible.
+        let polishing_after_stream = HudState {
+            state: "processing".into(),
+            overlay_style: "live".into(),
+            committed_text: "Hello world".into(),
+            ..Default::default()
+        };
+        assert!(should_use_live_layout(&polishing_after_stream));
+
+        let minimal_style = HudState {
+            state: "streaming".into(),
+            overlay_style: "minimal".into(),
+            committed_text: "Hello world".into(),
+            ..Default::default()
+        };
+        assert!(!should_use_live_layout(&minimal_style));
     }
 }
