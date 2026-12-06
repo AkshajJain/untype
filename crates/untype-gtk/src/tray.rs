@@ -4,7 +4,7 @@
 //! Uses bundled 16x16 GNOME symbolic icons installed under
 //! `icons/hicolor/symbolic/apps/` so every state integrates cleanly with the
 //! top bar across desktops:
-//! - Idle:         `untype-idle-symbolic` (hollow standby mic)
+//! - Idle:         `untype-idle-symbolic` (waveform)
 //! - Listening:    `untype-listening-symbolic` (hearing ear)
 //! - Transcribing: `untype-transcribing-symbolic` (augmented brain)
 

@@ -1,5 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
+<!-- Adapted from sound-wave-symbolic (CC0, Jakub Steiner / GNOME Icon Development Kit)
+     converted to filled shapes so all symbolic icon themes recolor cleanly. -->
 <svg xmlns="http://www.w3.org/2000/svg" width="16px" height="16px" viewBox="0 0 16 16">
-  <path d="m8 1c-1.66016 0-3 1.33984-3 3v4h2v-4c0-0.554688 0.445312-1 1-1s1 0.445312 1 1v4h2v-4c0-1.66016-1.33984-3-3-3" fill="#2d3336" fill-opacity=".670588"/>
-  <path d="m2 7v1.01172c0 2.96484 2.16406 5.42969 5 5.90625v2.08203h2v-2.08203c2.83594-0.476563 5-2.94141 5-5.90625v-1.01172h-1.5v1.01172c0 2.5-1.99219 4.48828-4.5 4.48828s-4.5-1.98828-4.5-4.48828v-1.01172zm3 1c0 1.66016 1.33984 3 3 3s3-1.33984 3-3z" fill="#2e3436"/>
+  <g fill="#222222">
+    <rect x="1" y="7" width="2" height="2" rx="1"/>
+    <rect x="4" y="5" width="2" height="6" rx="1"/>
+    <rect x="7" y="2" width="2" height="12" rx="1"/>
+    <rect x="10" y="6" width="2" height="4" rx="1"/>
+    <rect x="13" y="4" width="2" height="8" rx="1"/>
+  </g>
 </svg>
