@@ -25,7 +25,7 @@ impl DebugPage {
 
         // ── 1. Logging & Live Log Viewer ────────────────────────────────────
         let log_group = adw::PreferencesGroup::builder()
-            .title("Diagnostics & live logs")
+            .title("Diagnostics &amp; live logs")
             .build();
 
         let levels = [
@@ -206,6 +206,7 @@ impl DebugPage {
         let cfg_row = adw::ActionRow::builder()
             .title("Open config directory")
             .subtitle(paths::config_dir().display().to_string())
+            .use_markup(false)
             .activatable(true)
             .build();
         cfg_row.add_suffix(&gtk::Image::from_icon_name("folder-open-symbolic"));

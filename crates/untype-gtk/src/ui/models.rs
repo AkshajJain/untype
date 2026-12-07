@@ -125,7 +125,7 @@ impl ModelsPage {
 
         let card = gtk::Box::new(gtk::Orientation::Vertical, 0);
         card.add_css_class("card");
-        card.add_css_class("untype-model-table-card");
+        card.set_overflow(gtk::Overflow::Hidden);
 
         let cols = TableColumns::new();
 

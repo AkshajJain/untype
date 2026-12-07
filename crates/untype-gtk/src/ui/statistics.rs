@@ -258,6 +258,7 @@ impl StatisticsPage {
                         let row = adw::ActionRow::builder()
                             .title(&mu.model)
                             .subtitle(format!("{} dictations · {} words", mu.count, mu.words))
+                            .use_markup(false)
                             .build();
                         let bar = gtk::LevelBar::for_interval(0.0, 1.0);
                         bar.set_value(mu.fraction.clamp(0.0, 1.0));

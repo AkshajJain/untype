@@ -98,6 +98,7 @@ pub fn make_badge(text: &str, css_class: &str) -> gtk::Label {
 pub fn make_combo_row(title: &str, subtitle: Option<&str>, items: &[&str]) -> adw::ComboRow {
     let row = adw::ComboRow::builder()
         .title(title)
+        .use_markup(false)
         .model(&gtk::StringList::new(items))
         .build();
     if let Some(sub) = subtitle {

@@ -2,6 +2,7 @@
 //! native libadwaita AboutDialog).
 
 use gtk4 as gtk;
+use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
@@ -50,12 +51,16 @@ impl AboutPage {
                     diag_list.remove(&c);
                 }
                 let report = diagnostics::run_diagnostics(&ctx.core.app);
-                diag_group.set_description(Some(&format!("Session: {}", report.session_summary)));
+                diag_group.set_description(Some(&glib::markup_escape_text(&format!(
+                    "Session: {}",
+                    report.session_summary
+                ))));
 
                 for item in report.items {
                     let row = adw::ActionRow::builder()
                         .title(&item.label)
                         .subtitle(&item.detail)
+                        .use_markup(false)
                         .build();
 
                     let (badge_text, badge_css) = match item.status {
@@ -126,6 +131,7 @@ impl AboutPage {
         let logs_row = adw::ActionRow::builder()
             .title("Open logs folder")
             .subtitle(paths::log_dir_path().display().to_string())
+            .use_markup(false)
             .activatable(true)
             .build();
         logs_row.add_suffix(&gtk::Image::from_icon_name("folder-open-symbolic"));
@@ -139,6 +145,7 @@ impl AboutPage {
         let data_row = adw::ActionRow::builder()
             .title("Open data folder")
             .subtitle(paths::data_dir_path().display().to_string())
+            .use_markup(false)
             .activatable(true)
             .build();
         data_row.add_suffix(&gtk::Image::from_icon_name("folder-open-symbolic"));

@@ -68,6 +68,7 @@ pub fn present_onboarding(ctx: &UiContext) {
                 format_bytes(m.size_mb * 1024 * 1024),
                 m.description
             ))
+            .use_markup(false)
             .build();
         if m.is_downloaded {
             let use_btn = gtk::Button::builder()
@@ -179,6 +180,7 @@ pub fn present_onboarding(ctx: &UiContext) {
     let cmd_row = adw::ActionRow::builder()
         .title("Bind this command in Keyboard Settings")
         .subtitle(&cmd)
+        .use_markup(false)
         .subtitle_selectable(true)
         .build();
     let copy_btn = gtk::Button::builder()

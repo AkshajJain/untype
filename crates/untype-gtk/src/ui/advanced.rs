@@ -31,7 +31,7 @@ impl AdvancedPage {
 
         // ── 1. Application & Overlay ────────────────────────────────────────
         let app_group = adw::PreferencesGroup::builder()
-            .title("Application & Overlay")
+            .title("Application &amp; Overlay")
             .build();
 
         let start_hidden = adw::SwitchRow::builder()
@@ -436,7 +436,7 @@ impl AdvancedPage {
 
         // ── 6. History Retention ────────────────────────────────────────────
         let hist_group = adw::PreferencesGroup::builder()
-            .title("History & recordings")
+            .title("History &amp; recordings")
             .build();
 
         let limit_adj = gtk::Adjustment::new(s.history_limit as f64, 0.0, 10000.0, 25.0, 100.0, 0.0);
@@ -677,6 +677,7 @@ fn build_custom_words_group(ctx: &UiContext) -> adw::PreferencesGroup {
 
     let expander = adw::ExpanderRow::builder()
         .title("Custom words")
+        .use_markup(false)
         .build();
     group.add(&expander);
 
@@ -791,7 +792,7 @@ fn build_custom_words_group(ctx: &UiContext) -> adw::PreferencesGroup {
 
 fn build_replacements_group(ctx: &UiContext) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder()
-        .title("Text replacements & voice snippets")
+        .title("Text replacements &amp; voice snippets")
         .description("Replace spoken trigger phrases with exact text (runs offline before injection).")
         .build();
 
@@ -829,6 +830,7 @@ fn build_replacements_group(ctx: &UiContext) -> adw::PreferencesGroup {
                 let row = adw::ActionRow::builder()
                     .title(&rule.trigger)
                     .subtitle(&rule.replacement)
+                    .use_markup(false)
                     .build();
 
                 let sw = gtk::Switch::builder()

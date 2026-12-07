@@ -506,6 +506,7 @@ impl PostProcessingPage {
         let sc_row = adw::ActionRow::builder()
             .title("Post-process command")
             .subtitle(&pp_cmd)
+            .use_markup(false)
             .subtitle_selectable(true)
             .build();
         let copy_btn = gtk::Button::builder()

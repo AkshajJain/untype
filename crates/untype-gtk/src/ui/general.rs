@@ -46,6 +46,7 @@ impl GeneralPage {
         let cmd_row = adw::ActionRow::builder()
             .title("Toggle dictation command")
             .subtitle(&cmd)
+            .use_markup(false)
             .subtitle_selectable(true)
             .build();
         let copy_btn = gtk::Button::builder()
@@ -93,6 +94,7 @@ impl GeneralPage {
             .build();
         let active_model_row = adw::ActionRow::builder()
             .title("Active model")
+            .use_markup(false)
             .activatable(true)
             .build();
         let model_badge = make_badge("None", "");
