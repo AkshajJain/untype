@@ -1,4 +1,4 @@
-/* Minimal GNOME-HIG-aligned styling; relies on libadwaita tokens for theme & accent. */
+/* Minimal GNOME-HIG-aligned styling using libadwaita 1.6+ CSS custom properties. */
 
 .untype-kpi-card {
   padding: 14px 16px;
@@ -9,32 +9,32 @@
   font-weight: 600;
   padding: 2px 8px;
   border-radius: 999px;
-  background-color: alpha(currentColor, 0.10);
+  background-color: color-mix(in srgb, currentColor 10%, transparent);
 }
 
 .untype-badge-accent {
-  background-color: alpha(@accent_bg_color, 0.18);
-  color: @accent_color;
+  background-color: color-mix(in srgb, var(--accent-bg-color) 18%, transparent);
+  color: var(--accent-color);
 }
 
 .untype-badge-ok {
-  background-color: alpha(@success_bg_color, 0.18);
-  color: @success_color;
+  background-color: color-mix(in srgb, var(--success-bg-color) 18%, transparent);
+  color: var(--success-color);
 }
 
 .untype-badge-warn {
-  background-color: alpha(@warning_bg_color, 0.18);
-  color: @warning_color;
+  background-color: color-mix(in srgb, var(--warning-bg-color) 18%, transparent);
+  color: var(--warning-color);
 }
 
 .untype-badge-err {
-  background-color: alpha(@error_bg_color, 0.18);
-  color: @error_color;
+  background-color: color-mix(in srgb, var(--error-bg-color) 18%, transparent);
+  color: var(--error-color);
 }
 
 .untype-sidebar-footer {
   padding: 10px 12px 12px 12px;
-  border-top: 1px solid @borders;
+  border-top: 1px solid var(--border-color);
 }
 
 .untype-log-view {
@@ -54,7 +54,7 @@ listbox.untype-model-list > row {
 
 .untype-table-header {
   padding: 9px 14px;
-  border-bottom: 1px solid @borders;
+  border-bottom: 1px solid var(--border-color);
   font-size: 0.76em;
   font-weight: 700;
   letter-spacing: 0.04em;
@@ -63,7 +63,7 @@ listbox.untype-model-list > row {
 
 .untype-table-section {
   padding: 9px 14px 5px 14px;
-  border-top: 1px solid @borders;
+  border-top: 1px solid var(--border-color);
   font-size: 0.76em;
   font-weight: 700;
   letter-spacing: 0.04em;
@@ -84,7 +84,7 @@ listbox.untype-model-list > row {
 }
 
 .untype-model-row-active {
-  background-color: alpha(@accent_bg_color, 0.11);
+  background-color: color-mix(in srgb, var(--accent-bg-color) 11%, transparent);
 }
 
 .untype-grade-chip {
@@ -96,17 +96,17 @@ listbox.untype-model-list > row {
 }
 
 .untype-grade-a {
-  background-color: alpha(@success_bg_color, 0.20);
-  color: @success_color;
+  background-color: color-mix(in srgb, var(--success-bg-color) 20%, transparent);
+  color: var(--success-color);
 }
 
 .untype-grade-b {
-  background-color: alpha(@accent_bg_color, 0.18);
-  color: @accent_color;
+  background-color: color-mix(in srgb, var(--accent-bg-color) 18%, transparent);
+  color: var(--accent-color);
 }
 
 .untype-grade-c {
-  background-color: alpha(currentColor, 0.10);
+  background-color: color-mix(in srgb, currentColor 10%, transparent);
 }
 
 .untype-tabular {
@@ -124,7 +124,7 @@ button.untype-vocab-pill {
   margin-top: 4px;
   padding: 2px;
   border-radius: 10px;
-  background-color: alpha(currentColor, 0.045);
+  background-color: color-mix(in srgb, currentColor 4.5%, transparent);
 }
 
 .untype-audio-scale trough {
@@ -141,7 +141,7 @@ button.untype-vocab-pill {
   margin-top: 4px;
   padding: 8px 10px;
   border-radius: 8px;
-  background-color: alpha(currentColor, 0.045);
+  background-color: color-mix(in srgb, currentColor 4.5%, transparent);
 }
 
 .untype-disclosure-btn {
@@ -149,4 +149,3 @@ button.untype-vocab-pill {
   min-height: 24px;
   font-size: 0.82em;
 }
-
