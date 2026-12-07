@@ -10,18 +10,21 @@ use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use untype_core::audio_feedback::{self, PlaybackState};
 use untype_core::context::async_runtime;
 use untype_core::managers::analytics::ExportFormat;
 use untype_core::managers::history::{HistoryEntry, HistoryManager};
+use untype_core::managers::transcription_jobs::{TranscriptionJob, TranscriptionJobStatus};
 
 use crate::ui::{make_badge, UiContext, CONTENT_MAX_WIDTH};
 
 pub struct HistoryPage {
     pub widget: gtk::Box,
     refresh_fn: Rc<dyn Fn()>,
+    active_jobs: Rc<RefCell<HashMap<i64, TranscriptionJobStatus>>>,
 }
 
 struct PlaybackRowHandle {
@@ -197,6 +200,8 @@ impl HistoryPage {
         let row_players: Rc<RefCell<Vec<PlaybackRowHandle>>> = Rc::new(RefCell::new(Vec::new()));
         let last_synced_state: Rc<RefCell<PlaybackState>> =
             Rc::new(RefCell::new(PlaybackState::default()));
+        let active_jobs: Rc<RefCell<HashMap<i64, TranscriptionJobStatus>>> =
+            Rc::new(RefCell::new(HashMap::new()));
 
         // Lightweight playback UI poller: skips all GTK work when idle & unchanged.
         {
@@ -271,6 +276,7 @@ impl HistoryPage {
             let visible_entries = visible_entries.clone();
             let row_players = row_players.clone();
             let last_synced_state = last_synced_state.clone();
+            let active_jobs = active_jobs.clone();
 
             Rc::new(move || {
                 // Refresh tag dropdown options without recursive firing
@@ -341,8 +347,10 @@ impl HistoryPage {
                 }
                 stack.set_visible_child_name("list");
 
+                let jobs_snapshot = active_jobs.borrow();
                 for entry in entries {
-                    let (row, player_handle) = build_history_row(&ctx, &entry, &query);
+                    let active_job = jobs_snapshot.get(&entry.id);
+                    let (row, player_handle) = build_history_row(&ctx, &entry, &query, active_job);
                     if let Some(handle) = player_handle {
                         row_players.borrow_mut().push(handle);
                     }
@@ -381,10 +389,26 @@ impl HistoryPage {
         Self {
             widget: root,
             refresh_fn,
+            active_jobs,
         }
     }
 
     pub fn refresh(&self) {
+        (self.refresh_fn)();
+    }
+
+    pub fn update_job(&self, job: TranscriptionJob) {
+        {
+            let mut jobs = self.active_jobs.borrow_mut();
+            match job.status {
+                TranscriptionJobStatus::Queued | TranscriptionJobStatus::Running { .. } => {
+                    jobs.insert(job.entry_id, job.status);
+                }
+                TranscriptionJobStatus::Finished | TranscriptionJobStatus::Failed { .. } => {
+                    jobs.remove(&job.entry_id);
+                }
+            }
+        }
         (self.refresh_fn)();
     }
 }
@@ -453,6 +477,7 @@ fn build_history_row(
     ctx: &UiContext,
     entry: &HistoryEntry,
     search_query: &str,
+    active_job: Option<&TranscriptionJobStatus>,
 ) -> (gtk::ListBoxRow, Option<PlaybackRowHandle>) {
     let row = gtk::ListBoxRow::new();
     row.set_activatable(false);
@@ -519,11 +544,13 @@ fn build_history_row(
     let display_text = polished_text
         .unwrap_or(&entry.transcription_text)
         .to_string();
+    let is_job_active = active_job.is_some();
 
-    // Copy button
+    // Copy button (disabled while empty or re-transcribing)
     let copy_btn = gtk::Button::builder()
         .icon_name("edit-copy-symbolic")
         .tooltip_text("Copy text")
+        .sensitive(!is_job_active && !display_text.trim().is_empty())
         .css_classes(["flat"])
         .build();
     {
@@ -614,13 +641,26 @@ fn build_history_row(
     }
     header.append(&save_btn);
 
-    // Retry transcription button
-    let retry_btn = gtk::Button::builder()
-        .icon_name("view-refresh-symbolic")
-        .tooltip_text("Transcribe again with active model")
-        .css_classes(["flat"])
-        .build();
-    {
+    // Retry (or Cancel while a background transcription job is active)
+    if is_job_active {
+        let cancel_btn = gtk::Button::builder()
+            .icon_name("process-stop-symbolic")
+            .tooltip_text("Cancel transcription")
+            .css_classes(["flat"])
+            .build();
+        let jobs = ctx.core.job_manager.clone();
+        let id = entry.id;
+        cancel_btn.connect_clicked(move |btn| {
+            btn.set_sensitive(false);
+            jobs.cancel(id);
+        });
+        header.append(&cancel_btn);
+    } else {
+        let retry_btn = gtk::Button::builder()
+            .icon_name("view-refresh-symbolic")
+            .tooltip_text("Transcribe again with active model")
+            .css_classes(["flat"])
+            .build();
         let jobs = ctx.core.job_manager.clone();
         let ctx_r = ctx.clone();
         let id = entry.id;
@@ -628,8 +668,8 @@ fn build_history_row(
             jobs.retry(id);
             ctx_r.toast("Queued for re-transcription");
         });
+        header.append(&retry_btn);
     }
-    header.append(&retry_btn);
 
     // Delete button (stops playback if this entry is currently playing)
     let del_btn = gtk::Button::builder()
@@ -653,12 +693,10 @@ fn build_history_row(
 
     outer.append(&header);
 
-    // Transcript body (with highlighted search matches when searching)
-    let body_text = if display_text.trim().is_empty() {
-        "Transcribing…".to_string()
-    } else {
-        display_text
-    };
+    // Transcript body (tracks live background job progress; never mislabels
+    // idle empty rows as "Transcribing…")
+    let (body_text, is_placeholder) =
+        resolve_row_body(&display_text, entry.source_name.as_deref(), active_job);
     let dark = adw::StyleManager::default().is_dark();
     let body = gtk::Label::builder()
         .halign(gtk::Align::Start)
@@ -666,7 +704,7 @@ fn build_history_row(
         .wrap(true)
         .selectable(true)
         .build();
-    if body_text == "Transcribing…" {
+    if is_placeholder {
         body.set_text(&body_text);
         body.add_css_class("dim-label");
     } else if !search_query.trim().is_empty() {
@@ -887,6 +925,35 @@ fn build_history_row(
     (row, player_handle)
 }
 
+fn resolve_row_body(
+    display_text: &str,
+    source_name: Option<&str>,
+    active_job: Option<&TranscriptionJobStatus>,
+) -> (String, bool) {
+    if let Some(status) = active_job {
+        return match status {
+            TranscriptionJobStatus::Queued => ("Waiting…".to_string(), true),
+            TranscriptionJobStatus::Running { percent } if *percent > 0 => {
+                (format!("Transcribing {percent}%…"), true)
+            }
+            TranscriptionJobStatus::Running { .. } => ("Transcribing…".to_string(), true),
+            TranscriptionJobStatus::Finished | TranscriptionJobStatus::Failed { .. } => {
+                resolve_row_body(display_text, source_name, None)
+            }
+        };
+    }
+
+    if !display_text.trim().is_empty() {
+        return (display_text.to_string(), false);
+    }
+
+    if source_name.is_some() {
+        ("Not transcribed".to_string(), true)
+    } else {
+        ("No speech recognized".to_string(), true)
+    }
+}
+
 fn format_position(secs: f64) -> String {
     let total = secs.max(0.0).floor() as u64;
     format!("{}:{:02}", total / 60, total % 60)
@@ -1079,5 +1146,37 @@ mod tests {
     fn query_matches_is_case_insensitive_and_token_based() {
         assert!(query_matches("uh let's test the HUD", "hud"));
         assert!(!query_matches("polished sentence", "uh"));
+    }
+
+    #[test]
+    fn row_body_distinguishes_active_jobs_from_empty_entries() {
+        assert_eq!(
+            resolve_row_body("", None, Some(&TranscriptionJobStatus::Queued)),
+            ("Waiting…".to_string(), true)
+        );
+        assert_eq!(
+            resolve_row_body("", None, Some(&TranscriptionJobStatus::Running { percent: 0 })),
+            ("Transcribing…".to_string(), true)
+        );
+        assert_eq!(
+            resolve_row_body(
+                "Old text",
+                None,
+                Some(&TranscriptionJobStatus::Running { percent: 45 })
+            ),
+            ("Transcribing 45%…".to_string(), true)
+        );
+        assert_eq!(
+            resolve_row_body("", None, None),
+            ("No speech recognized".to_string(), true)
+        );
+        assert_eq!(
+            resolve_row_body("", Some("meeting.wav"), None),
+            ("Not transcribed".to_string(), true)
+        );
+        assert_eq!(
+            resolve_row_body("Hello world", None, None),
+            ("Hello world".to_string(), false)
+        );
     }
 }

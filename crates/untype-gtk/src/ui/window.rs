@@ -11,6 +11,7 @@ use libadwaita::prelude::*;
 use std::cell::RefCell;
 use std::rc::Rc;
 use untype_core::context::CoreEvent;
+use untype_core::managers::transcription_jobs::{TranscriptionJob, TranscriptionJobStatus};
 use untype_core::tray::TrayIconState;
 use untype_core::UntypeCore;
 
@@ -401,9 +402,24 @@ impl MainWindow {
                             general_ev.refresh();
                             refresh_sb();
                         }
-                        "history-updated" | "history-tags-updated" | "transcription-job" => {
+                        "history-updated" | "history-tags-updated" => {
                             history_ev.refresh();
                             stats_ev.refresh();
+                        }
+                        "transcription-job" => {
+                            if let Ok(job) = serde_json::from_value::<TranscriptionJob>(ev.payload) {
+                                let finished = matches!(
+                                    job.status,
+                                    TranscriptionJobStatus::Finished
+                                        | TranscriptionJobStatus::Failed { .. }
+                                );
+                                history_ev.update_job(job);
+                                if finished {
+                                    stats_ev.refresh();
+                                }
+                            } else {
+                                history_ev.refresh();
+                            }
                         }
                         "stats-updated" => {
                             stats_ev.refresh();
