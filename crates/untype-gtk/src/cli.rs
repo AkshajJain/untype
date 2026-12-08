@@ -8,6 +8,10 @@ pub struct CliArgs {
     #[arg(long)]
     pub start_hidden: bool,
 
+    /// Mark launch as desktop login autostart (honors the "Start hidden at login" setting)
+    #[arg(long)]
+    pub autostart: bool,
+
     /// Disable the system tray icon
     #[arg(long)]
     pub no_tray: bool,
@@ -68,5 +72,8 @@ mod tests {
         assert_eq!(b.transcribe_file, Some(PathBuf::from("/tmp/note.wav")));
         assert_eq!(b.model.as_deref(), Some("parakeet"));
         assert!(b.json);
+        let c = CliArgs::parse_from(["untype", "--autostart"]);
+        assert!(c.autostart);
+        assert!(!c.start_hidden);
     }
 }

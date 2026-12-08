@@ -94,7 +94,7 @@ fn main() {
                 eprintln!("Untype D-Bus call failed: {e}");
                 std::process::exit(1);
             }
-        } else if !args.start_hidden || args.show {
+        } else if (!args.start_hidden && !args.autostart) || args.show {
             // Focus/show the existing primary window via standard GApplication activation.
             app.activate();
         }
@@ -112,6 +112,7 @@ fn main() {
     if args.debug {
         core.update_settings(|s| s.debug_mode = true);
     }
+    untype_core::autostart::migrate_legacy_entry();
     core.start_background_services();
 
     // Preload active speech model in background if already downloaded
@@ -188,8 +189,7 @@ fn main() {
             };
 
             let mw = MainWindow::new(app, core_c.clone(), tray);
-            let start_hidden = args_c.start_hidden || core_c.settings().start_hidden;
-            if !start_hidden || args_c.show {
+            if should_present_on_launch(&args_c, core_c.settings().start_hidden) {
                 mw.window.present();
                 mw.maybe_open_onboarding();
             }
@@ -222,6 +222,19 @@ fn main() {
     // Pass empty argv to GTK because clap already parsed our CLI flags
     let exit_code = app.run_with_args::<&str>(&[]);
     std::process::exit(exit_code.into());
+}
+
+fn should_present_on_launch(args: &CliArgs, start_hidden_setting: bool) -> bool {
+    if args.show {
+        return true;
+    }
+    if args.start_hidden || args.toggle_transcription || args.toggle_post_process || args.cancel {
+        return false;
+    }
+    if args.autostart && start_hidden_setting {
+        return false;
+    }
+    true
 }
 
 fn cli_dbus_method(args: &CliArgs) -> &'static str {
@@ -347,4 +360,49 @@ fn run_headless_cli(args: &CliArgs) -> anyhow::Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manual_launch_always_presents_even_when_start_hidden_enabled() {
+        let manual = CliArgs::default();
+        assert!(should_present_on_launch(&manual, false));
+        assert!(should_present_on_launch(&manual, true));
+    }
+
+    #[test]
+    fn autostart_honors_start_hidden_setting() {
+        let login = CliArgs {
+            autostart: true,
+            ..Default::default()
+        };
+        assert!(should_present_on_launch(&login, false));
+        assert!(!should_present_on_launch(&login, true));
+    }
+
+    #[test]
+    fn explicit_flags_and_cold_hotkey_behave_predictably() {
+        let hidden = CliArgs {
+            start_hidden: true,
+            ..Default::default()
+        };
+        assert!(!should_present_on_launch(&hidden, false));
+
+        let cold_toggle = CliArgs {
+            toggle_transcription: true,
+            ..Default::default()
+        };
+        assert!(!should_present_on_launch(&cold_toggle, false));
+
+        let forced_show = CliArgs {
+            autostart: true,
+            start_hidden: true,
+            show: true,
+            ..Default::default()
+        };
+        assert!(should_present_on_launch(&forced_show, true));
+    }
 }

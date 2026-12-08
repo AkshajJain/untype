@@ -21,7 +21,7 @@ pub fn set_enabled(enabled: bool) -> Result<()> {
              Type=Application\n\
              Name=Untype\n\
              Comment=Offline speech-to-text dictation\n\
-             Exec={exe} --start-hidden\n\
+             Exec={exe} --autostart\n\
              Icon=dev.untype.Untype\n\
              X-GNOME-Autostart-enabled=true\n\
              StartupNotify=false\n"
@@ -31,4 +31,18 @@ pub fn set_enabled(enabled: bool) -> Result<()> {
         fs::remove_file(&path)?;
     }
     Ok(())
+}
+
+/// Upgrade an existing autostart `.desktop` entry written by older versions
+/// (`--start-hidden`) to `--autostart` so the `start_hidden` setting controls
+/// login behavior while manual launches always open the window.
+pub fn migrate_legacy_entry() {
+    let path = paths::autostart_desktop_path();
+    let Ok(content) = fs::read_to_string(&path) else {
+        return;
+    };
+    if content.contains("--start-hidden") {
+        let updated = content.replace("--start-hidden", "--autostart");
+        let _ = fs::write(&path, updated);
+    }
 }

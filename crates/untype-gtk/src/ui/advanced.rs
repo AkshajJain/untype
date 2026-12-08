@@ -34,18 +34,6 @@ impl AdvancedPage {
             .title("Application &amp; Overlay")
             .build();
 
-        let start_hidden = adw::SwitchRow::builder()
-            .title("Start hidden")
-            .subtitle("Keep Untype running in the background when launched")
-            .active(s.start_hidden)
-            .build();
-        let c = ctx.core.clone();
-        start_hidden.connect_active_notify(move |r| {
-            let on = r.is_active();
-            c.update_settings(|cfg| cfg.start_hidden = on);
-        });
-        app_group.add(&start_hidden);
-
         let autostart_row = adw::SwitchRow::builder()
             .title("Launch at login")
             .subtitle("Start Untype automatically when your desktop session begins")
@@ -62,6 +50,19 @@ impl AdvancedPage {
             }
         });
         app_group.add(&autostart_row);
+
+        let start_hidden = adw::SwitchRow::builder()
+            .title("Start hidden at login")
+            .subtitle("Keep Untype in the system tray when started at login; opening it manually always shows the window")
+            .active(s.start_hidden)
+            .build();
+        let c = ctx.core.clone();
+        start_hidden.connect_active_notify(move |r| {
+            let on = r.is_active();
+            c.update_settings(|cfg| cfg.start_hidden = on);
+            autostart::migrate_legacy_entry();
+        });
+        app_group.add(&start_hidden);
 
         let tray_row = adw::SwitchRow::builder()
             .title("Show system tray icon")
