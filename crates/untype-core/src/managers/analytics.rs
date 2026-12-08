@@ -55,7 +55,7 @@ pub struct AnalyticsData {
     pub total_words: i64,
     pub total_duration_sec: f64,
     pub total_duration_minutes: i64,
-    /// Estimated time saved vs. manual typing (~40 WPM baseline).
+    /// Estimated time saved vs. manual typing (using configured typing speed baseline).
     pub time_saved_minutes: i64,
     /// Average WPM; `None` until >= 3 dictations and >= 60s spoken (avoids noisy spikes).
     pub words_per_minute: Option<f64>,
@@ -199,7 +199,11 @@ pub fn record_daily_stat_for_date(
     Ok(())
 }
 
-pub fn load_analytics(conn: &Connection, period: AnalyticsPeriod) -> Result<AnalyticsData> {
+pub fn load_analytics(
+    conn: &Connection,
+    period: AnalyticsPeriod,
+    typing_speed_wpm: u32,
+) -> Result<AnalyticsData> {
     let today = Local::now().date_naive();
     let since = period.since_date(today);
 
@@ -331,8 +335,9 @@ pub fn load_analytics(conn: &Connection, period: AnalyticsPeriod) -> Result<Anal
     } else {
         None
     };
-    // Manual typing baseline: ~40 WPM vs actual speaking time.
-    let manual_typing_min = total_words as f64 / 40.0;
+    // Manual typing baseline (user-configurable WPM) vs actual speaking time.
+    let baseline_wpm = typing_speed_wpm.max(1) as f64;
+    let manual_typing_min = total_words as f64 / baseline_wpm;
     let spoken_min = total_duration_sec / 60.0;
     let time_saved_minutes = (manual_typing_min - spoken_min).max(0.0).round() as i64;
 
@@ -422,14 +427,21 @@ mod tests {
         record_daily_stat_for_date(&conn, &today, "parakeet-v3", 45.0, 580, 120).unwrap();
         record_daily_stat_for_date(&conn, &today, "whisper-medium", 10.0, 900, 25).unwrap();
 
-        let data = load_analytics(&conn, AnalyticsPeriod::Last7d).unwrap();
+        let data = load_analytics(&conn, AnalyticsPeriod::Last7d, 80).unwrap();
         assert_eq!(data.total_recordings, 3);
         assert_eq!(data.total_words, 210);
         assert_eq!(data.duration_buckets, [1, 1, 1, 0, 0]);
         assert!(data.words_per_minute.is_some());
+        assert_eq!(data.time_saved_minutes, 1); // 210/80 - 80/60 = 1.29 -> 1 min
         assert_eq!(data.streak_days, 1);
         assert_eq!(data.model_usage.len(), 2);
         assert_eq!(data.model_usage[0].model, "parakeet-v3");
         assert_eq!(data.model_usage[0].count, 2);
+
+        let slow_typist = load_analytics(&conn, AnalyticsPeriod::Last7d, 40).unwrap();
+        assert_eq!(slow_typist.time_saved_minutes, 4); // 210/40 - 80/60 = 3.92 -> 4 min
+
+        let fast_typist = load_analytics(&conn, AnalyticsPeriod::Last7d, 200).unwrap();
+        assert_eq!(fast_typist.time_saved_minutes, 0); // clamped at 0
     }
 }

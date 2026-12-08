@@ -412,6 +412,8 @@ pub struct AppSettings {
     pub long_form_chunking: bool,
     pub language_detection: LanguageDetectionMode,
     pub language_detection_window_secs: u32,
+    /// Baseline manual typing speed (WPM) used to estimate time saved.
+    pub typing_speed_wpm: u32,
 }
 
 fn default_true() -> bool {
@@ -603,6 +605,7 @@ pub fn get_default_settings() -> AppSettings {
         long_form_chunking: true,
         language_detection: LanguageDetectionMode::WhenNeeded,
         language_detection_window_secs: 6,
+        typing_speed_wpm: DEFAULT_TYPING_SPEED_WPM,
     }
 }
 
@@ -613,11 +616,18 @@ impl Default for AppSettings {
 }
 
 pub const LANGUAGE_DETECTION_WINDOW_SECS: std::ops::RangeInclusive<u32> = 2..=30;
+pub const DEFAULT_TYPING_SPEED_WPM: u32 = 80;
+pub const TYPING_SPEED_WPM_RANGE: std::ops::RangeInclusive<u32> = 10..=250;
 
 impl AppSettings {
     pub fn language_detection_window_samples(&self) -> usize {
         let (min, max) = LANGUAGE_DETECTION_WINDOW_SECS.into_inner();
         self.language_detection_window_secs.clamp(min, max) as usize * 16_000
+    }
+
+    pub fn clamped_typing_speed_wpm(&self) -> u32 {
+        let (min, max) = TYPING_SPEED_WPM_RANGE.into_inner();
+        self.typing_speed_wpm.clamp(min, max)
     }
 
     pub fn active_post_process_provider(&self) -> Option<&PostProcessProvider> {
@@ -812,11 +822,20 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let app = AppHandle::with_dirs(Some(tmp.path().to_path_buf()), Some(tmp.path().to_path_buf()));
         let mut s = get_settings(&app);
+        assert_eq!(s.typing_speed_wpm, DEFAULT_TYPING_SPEED_WPM);
         s.selected_model = "whisper-small".into();
         s.auto_stop_silence_secs = 5;
+        s.typing_speed_wpm = 95;
         write_settings(&app, s);
         let reloaded = get_settings(&app);
         assert_eq!(reloaded.selected_model, "whisper-small");
         assert_eq!(reloaded.auto_stop_silence_secs, 5);
+        assert_eq!(reloaded.typing_speed_wpm, 95);
+
+        let mut low = get_default_settings();
+        low.typing_speed_wpm = 0;
+        assert_eq!(low.clamped_typing_speed_wpm(), *TYPING_SPEED_WPM_RANGE.start());
+        low.typing_speed_wpm = 999;
+        assert_eq!(low.clamped_typing_speed_wpm(), *TYPING_SPEED_WPM_RANGE.end());
     }
 }

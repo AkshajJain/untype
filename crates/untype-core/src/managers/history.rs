@@ -527,7 +527,9 @@ impl HistoryManager {
 
     pub fn get_analytics(&self, period: AnalyticsPeriod) -> Result<AnalyticsData> {
         let conn = self.get_connection()?;
-        analytics::load_analytics(&conn, period)
+        let typing_speed_wpm =
+            crate::settings::get_settings(&self.app_handle).clamped_typing_speed_wpm();
+        analytics::load_analytics(&conn, period, typing_speed_wpm)
     }
 
     pub fn reset_analytics(&self) -> Result<()> {

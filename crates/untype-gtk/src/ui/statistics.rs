@@ -8,6 +8,7 @@ use libadwaita::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use untype_core::managers::analytics::{AnalyticsData, AnalyticsPeriod};
+use untype_core::settings::TYPING_SPEED_WPM_RANGE;
 
 use crate::ui::{UiContext, WidePage};
 
@@ -68,6 +69,7 @@ impl StatisticsPage {
         let (card_words, val_words) = make_kpi_card("Words dictated", "0");
         let (card_count, val_count) = make_kpi_card("Dictations", "0");
         let (card_saved, val_saved) = make_kpi_card("Est. time saved", "0 min");
+        let card_saved_ref = card_saved.clone();
         let (card_wpm, val_wpm) = make_kpi_card("Average speed", "—");
         let (card_latency, val_latency) = make_kpi_card("Avg. latency", "—");
         let (card_streak, val_streak) = make_kpi_card("Active streak", "0 days");
@@ -176,8 +178,28 @@ impl StatisticsPage {
         dur_group.add(&dur_list);
         page.add(&dur_group);
 
-        // ── 4. Reset Statistics ─────────────────────────────────────────────
-        let reset_group = adw::PreferencesGroup::new();
+        // ── 4. Settings & Reset ─────────────────────────────────────────────
+        let settings_group = adw::PreferencesGroup::builder()
+            .title("Settings")
+            .build();
+
+        let (min_wpm, max_wpm) = TYPING_SPEED_WPM_RANGE.into_inner();
+        let current_wpm = ctx.core.settings().clamped_typing_speed_wpm();
+        let wpm_adj = gtk::Adjustment::new(
+            current_wpm as f64,
+            min_wpm as f64,
+            max_wpm as f64,
+            5.0,
+            20.0,
+            0.0,
+        );
+        let typing_speed_row = adw::SpinRow::builder()
+            .title("Manual typing speed (WPM)")
+            .subtitle("Baseline used to estimate time saved")
+            .adjustment(&wpm_adj)
+            .build();
+        settings_group.add(&typing_speed_row);
+
         let reset_row = adw::ActionRow::builder()
             .title("Reset statistics")
             .subtitle("Clear daily rollup counters without deleting transcription history")
@@ -188,8 +210,8 @@ impl StatisticsPage {
             .css_classes(["destructive-action"])
             .build();
         reset_row.add_suffix(&reset_btn);
-        reset_group.add(&reset_row);
-        page.add(&reset_group);
+        settings_group.add(&reset_row);
+        page.add(&settings_group);
 
         // Refresh closure
         let refresh_fn: Rc<dyn Fn()> = {
@@ -200,6 +222,7 @@ impl StatisticsPage {
             let val_words = val_words.clone();
             let val_count = val_count.clone();
             let val_saved = val_saved.clone();
+            let card_saved = card_saved_ref.clone();
             let val_wpm = val_wpm.clone();
             let val_latency = val_latency.clone();
             let val_streak = val_streak.clone();
@@ -213,9 +236,13 @@ impl StatisticsPage {
                     .get_analytics(period.get())
                     .unwrap_or_default();
 
+                let baseline_wpm = ctx.core.settings().clamped_typing_speed_wpm();
                 val_words.set_text(&format_number(data.total_words));
                 val_count.set_text(&format_number(data.total_recordings));
                 val_saved.set_text(&format!("{} min", data.time_saved_minutes));
+                card_saved.set_tooltip_text(Some(&format!(
+                    "Compared against a {baseline_wpm} WPM manual typing speed"
+                )));
                 val_wpm.set_text(
                     &data
                         .words_per_minute
@@ -298,6 +325,18 @@ impl StatisticsPage {
                     period.set(p);
                     rf();
                 }
+            });
+        }
+
+        {
+            let ctx_w = ctx.clone();
+            let rf = refresh_fn.clone();
+            typing_speed_row.connect_value_notify(move |r| {
+                let wpm = r.value().round().clamp(min_wpm as f64, max_wpm as f64) as u32;
+                if ctx_w.core.settings().typing_speed_wpm != wpm {
+                    ctx_w.core.update_settings(|cfg| cfg.typing_speed_wpm = wpm);
+                }
+                rf();
             });
         }
 
