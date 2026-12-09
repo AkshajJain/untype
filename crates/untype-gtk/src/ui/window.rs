@@ -397,6 +397,8 @@ impl MainWindow {
                         }
                         "model-state-changed"
                         | "models-changed"
+                        | "models-updated"
+                        | "model-deleted"
                         | "settings-changed" => {
                             models_ev.refresh();
                             general_ev.refresh();

@@ -113,6 +113,29 @@ pub struct QuantFile {
     pub size_bytes: u64,
 }
 
+/// Downloadable/local status of one quantization belonging to a catalog model.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CatalogQuantOption {
+    pub model_id: String,
+    pub quant: String,
+    pub filename: String,
+    pub size_bytes: u64,
+    pub is_default: bool,
+    pub is_downloaded: bool,
+    pub is_downloading: bool,
+}
+
+/// All catalog quantizations grouped under one model entry for UI display.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CatalogQuantGroup {
+    /// Canonical catalog group key (the default quant's `model_id`).
+    pub group_id: String,
+    /// Clean display name without any `(QUANT)` suffix.
+    pub base_name: String,
+    pub is_recommended: bool,
+    pub options: Vec<CatalogQuantOption>,
+}
+
 /// Pick the default quant among `files`: the one whose `quant` matches
 /// `default_quant`, else the first file. The single source of the "which file do
 /// we surface" rule — shared by [`ModelDescriptor::default_file`] and the
@@ -751,7 +774,12 @@ impl<'a> Drop for DownloadCleanup<'a> {
         }
         {
             let mut models = self.available_models.lock().unwrap();
-            if let Some(model) = models.get_mut(self.model_id.as_str()) {
+            let remove = models.get(self.model_id.as_str()).is_some_and(|m| {
+                !m.is_downloaded && ModelManager::disappears_when_missing(m)
+            });
+            if remove {
+                models.remove(self.model_id.as_str());
+            } else if let Some(model) = models.get_mut(self.model_id.as_str()) {
                 model.is_downloading = false;
             }
         }
@@ -2262,11 +2290,60 @@ impl ModelManager {
         }
     }
 
-    pub async fn download_model(&self, model_id: &str) -> Result<()> {
-        let model_info = {
-            let models = self.available_models.lock().unwrap();
-            models.get(model_id).cloned()
+    /// Return all catalog quantizations belonging to the same catalog model as
+    /// `model_id` (works whether `model_id` is the default quant or an alternate
+    /// quant), annotated with live downloaded / downloading state.
+    pub fn catalog_quant_group(&self, model_id: &str) -> Option<CatalogQuantGroup> {
+        let (desc, _) = crate::catalog::quant_by_model_id(model_id)?;
+        let ModelSource::HuggingFace { repo_id, .. } = &desc.source else {
+            return None;
         };
+        let default_filename = desc.default_file().map(|f| f.filename.as_str());
+        let models = self.available_models.lock().unwrap();
+        let options = desc
+            .files
+            .iter()
+            .map(|f| {
+                let id = format!("{repo_id}/{}", f.filename);
+                let (is_downloaded, is_downloading) = models
+                    .get(&id)
+                    .map(|m| (m.is_downloaded, m.is_downloading))
+                    .unwrap_or((false, false));
+                CatalogQuantOption {
+                    model_id: id,
+                    quant: f.quant.clone(),
+                    filename: f.filename.clone(),
+                    size_bytes: f.size_bytes,
+                    is_default: default_filename == Some(f.filename.as_str()),
+                    is_downloaded,
+                    is_downloading,
+                }
+            })
+            .collect();
+        Some(CatalogQuantGroup {
+            group_id: desc.id.clone(),
+            base_name: desc.name.clone(),
+            is_recommended: desc.recommended,
+            options,
+        })
+    }
+
+    /// Ensure an alternate catalog quantization (`"{repo_id}/{filename}"`) is
+    /// registered in `available_models` so `download_model` can fetch, track,
+    /// and cancel it through the standard Hugging Face download path.
+    pub fn ensure_catalog_quant_registered(&self, model_id: &str) -> Option<ModelInfo> {
+        let mut models = self.available_models.lock().unwrap();
+        if let Some(existing) = models.get(model_id) {
+            return Some(existing.clone());
+        }
+        let (desc, file) = crate::catalog::quant_by_model_id(model_id)?;
+        let info = desc.to_model_info_for_file(file, &DiskStatus::default());
+        models.insert(info.id.clone(), info.clone());
+        Some(info)
+    }
+
+    pub async fn download_model(&self, model_id: &str) -> Result<()> {
+        let model_info = self.ensure_catalog_quant_registered(model_id);
 
         let model_info =
             model_info.ok_or_else(|| anyhow::anyhow!("Model not found: {}", model_id))?;
@@ -2598,7 +2675,12 @@ impl ModelManager {
         // Update state immediately for UI responsiveness
         {
             let mut models = self.available_models.lock().unwrap();
-            if let Some(model) = models.get_mut(model_id) {
+            let remove = models
+                .get(model_id)
+                .is_some_and(|m| !m.is_downloaded && Self::disappears_when_missing(m));
+            if remove {
+                models.remove(model_id);
+            } else if let Some(model) = models.get_mut(model_id) {
                 model.is_downloading = false;
             }
         }
@@ -3385,5 +3467,44 @@ mod tests {
             !models.contains_key("someone/llama-7b/llama-q8.gguf"),
             "non-ASR gguf must be ignored"
         );
+    }
+
+    #[test]
+    fn test_catalog_quant_lookup_and_on_demand_registration() {
+        let tmp = TempDir::new().unwrap();
+        let app = crate::context::AppHandle::with_dirs(
+            Some(tmp.path().to_path_buf()),
+            Some(tmp.path().to_path_buf()),
+        );
+        let mm = ModelManager::new(&app).unwrap();
+
+        let default_id = "handy-computer/cohere-transcribe-2.0-gguf/cohere-transcribe-2.0-Q8_0.gguf";
+        let alt_id = "handy-computer/cohere-transcribe-2.0-gguf/cohere-transcribe-2.0-Q4_K_M.gguf";
+
+        let group = mm
+            .catalog_quant_group(default_id)
+            .expect("cohere 2.0 should be in catalog");
+        assert_eq!(group.group_id, default_id);
+        assert_eq!(group.base_name, "Cohere Transcribe 2");
+        assert!(group.options.len() >= 4);
+        assert!(group.options.iter().any(|o| o.quant == "Q8_0" && o.is_default));
+        assert!(group
+            .options
+            .iter()
+            .any(|o| o.model_id == alt_id && o.quant == "Q4_K_M" && !o.is_default));
+
+        // Alternate quant isn't seeded until requested.
+        assert!(mm.get_model_info(alt_id).is_none());
+        let reg = mm
+            .ensure_catalog_quant_registered(alt_id)
+            .expect("should register alternate quant from catalog");
+        assert_eq!(reg.id, alt_id);
+        assert_eq!(reg.name, "Cohere Transcribe 2 (Q4_K_M)");
+
+        // Looking up the group via the alternate quant resolves to the same group.
+        let group_from_alt = mm
+            .catalog_quant_group(alt_id)
+            .expect("lookup by alternate id works");
+        assert_eq!(group_from_alt.group_id, group.group_id);
     }
 }

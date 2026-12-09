@@ -467,6 +467,26 @@ pub fn file_in_catalog(
     })
 }
 
+/// Look up the catalog descriptor and specific quant file for a canonical
+/// registry model ID (`"{repo_id}/{filename}"`), matching any listed quant.
+pub fn quant_by_model_id(
+    model_id: &str,
+) -> Option<(&'static ModelDescriptor, &'static QuantFile)> {
+    let catalog: &'static Vec<ModelDescriptor> = Lazy::force(&CATALOG);
+    catalog.iter().find_map(|d| {
+        let ModelSource::HuggingFace { repo_id, .. } = &d.source else {
+            return None;
+        };
+        let filename = model_id
+            .strip_prefix(repo_id.as_str())
+            .and_then(|rest| rest.strip_prefix('/'))?;
+        d.files
+            .iter()
+            .find(|f| f.filename == filename)
+            .map(|f| (d, f))
+    })
+}
+
 /// Editorial recommended rank keyed by descriptor id (the same id the model
 /// registry uses). Built once from the catalog.
 static RANK_BY_ID: Lazy<HashMap<String, u32>> = Lazy::new(|| {

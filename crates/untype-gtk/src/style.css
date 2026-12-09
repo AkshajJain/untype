@@ -113,6 +113,16 @@ listbox.untype-model-list > row {
   font-variant-numeric: tabular-nums;
 }
 
+.untype-badge-quant {
+  font-size: 0.85em;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background-color: color-mix(in srgb, currentColor 7%, transparent);
+  color: color-mix(in srgb, currentColor 78%, transparent);
+}
+
 /* Compact padding on standard libadwaita .pill buttons inside AdwWrapBox */
 button.untype-vocab-pill {
   min-height: 26px;

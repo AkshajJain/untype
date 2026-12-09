@@ -3,20 +3,23 @@
 //! meters, Size column, and one-click use/download.
 
 use gtk4 as gtk;
+use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use untype_core::context::async_runtime;
-use untype_core::managers::model::ModelInfo;
+use untype_core::managers::model::{CatalogQuantOption, ModelInfo};
 use untype_core::paths;
 use untype_core::Emitter;
 
 use crate::ui::{format_bytes, make_badge, UiContext, CONTENT_MAX_WIDTH};
 
 const COL_GAP: i32 = 12;
+
+type RefreshCallback = Rc<dyn Fn()>;
 
 /// Live widgets for an in-progress model download so progress events redraw
 /// the circular progress ring and subtitle without rebuilding the table.
@@ -33,6 +36,7 @@ struct DownloadRowHandles {
 #[derive(Clone)]
 struct TableColumns {
     mark: gtk::SizeGroup,
+    quant: gtk::SizeGroup,
     accuracy: gtk::SizeGroup,
     speed: gtk::SizeGroup,
     size: gtk::SizeGroup,
@@ -43,12 +47,32 @@ impl TableColumns {
     fn new() -> Self {
         Self {
             mark: gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal),
+            quant: gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal),
             accuracy: gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal),
             speed: gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal),
             size: gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal),
             action: gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal),
         }
     }
+}
+
+/// One visual row in the Models table. Catalog models with multiple
+/// quantizations collapse into a single row with an inline `QUANT` popover.
+struct ModelDisplayRow {
+    group_id: String,
+    title: String,
+    target_model_id: String,
+    target_quant: Option<String>,
+    target_size_bytes: u64,
+    target_is_downloaded: bool,
+    target_is_downloading: bool,
+    target_is_selected: bool,
+    group_has_local: bool,
+    group_has_selected: bool,
+    downloaded_quant_count: usize,
+    is_recommended: bool,
+    meta: ModelInfo,
+    quant_options: Vec<CatalogQuantOption>,
 }
 
 pub struct ModelsPage {
@@ -146,12 +170,30 @@ impl ModelsPage {
             Rc::new(RefCell::new(HashMap::new()));
         let last_progress: Rc<RefCell<HashMap<String, f64>>> =
             Rc::new(RefCell::new(HashMap::new()));
+        let chosen_quants: Rc<RefCell<HashMap<String, String>>> =
+            Rc::new(RefCell::new(HashMap::new()));
+        let refresh_slot: Rc<RefCell<Option<RefreshCallback>>> = Rc::new(RefCell::new(None));
+        let schedule_refresh: RefreshCallback = {
+            let weak_slot = Rc::downgrade(&refresh_slot);
+            Rc::new(move || {
+                let weak = weak_slot.clone();
+                glib::idle_add_local_once(move || {
+                    if let Some(slot) = weak.upgrade() {
+                        if let Some(ref f) = *slot.borrow() {
+                            f();
+                        }
+                    }
+                });
+            })
+        };
 
         let refresh_fn: Rc<dyn Fn()> = {
             let ctx = ctx.clone();
             let list_box = list_box.clone();
             let downloads = downloads.clone();
             let last_progress = last_progress.clone();
+            let chosen_quants = chosen_quants.clone();
+            let schedule_refresh = schedule_refresh.clone();
             let search_entry = search_entry.clone();
             let live_toggle = live_toggle.clone();
             let translate_toggle = translate_toggle.clone();
@@ -168,50 +210,128 @@ impl ModelsPage {
                 let only_live = live_toggle.is_active();
                 let only_translate = translate_toggle.is_active();
 
-                let all_models: Vec<ModelInfo> = ctx
-                    .core
-                    .model_manager
-                    .get_available_models()
+                let all_models: Vec<ModelInfo> = ctx.core.model_manager.get_available_models();
+                let by_id: HashMap<&str, &ModelInfo> =
+                    all_models.iter().map(|m| (m.id.as_str(), m)).collect();
+                let chosen_snapshot = chosen_quants.borrow().clone();
+
+                let mut seen_groups: HashSet<String> = HashSet::new();
+                let mut rows: Vec<ModelDisplayRow> = Vec::new();
+
+                for m in &all_models {
+                    if let Some(group) = ctx.core.model_manager.catalog_quant_group(&m.id) {
+                        if !seen_groups.insert(group.group_id.clone()) {
+                            continue;
+                        }
+                        let chosen_id = chosen_snapshot.get(&group.group_id).map(String::as_str);
+                        let Some(target) =
+                            pick_display_quant(&group.options, chosen_id, &selected_id)
+                        else {
+                            continue;
+                        };
+                        let meta = by_id
+                            .get(target.model_id.as_str())
+                            .or_else(|| by_id.get(group.group_id.as_str()))
+                            .copied()
+                            .unwrap_or(m)
+                            .clone();
+                        let group_has_local = group
+                            .options
+                            .iter()
+                            .any(|o| o.is_downloaded || o.is_downloading);
+                        let group_has_selected = group
+                            .options
+                            .iter()
+                            .any(|o| o.model_id == selected_id && o.is_downloaded);
+                        let downloaded_quant_count =
+                            group.options.iter().filter(|o| o.is_downloaded).count();
+
+                        rows.push(ModelDisplayRow {
+                            group_id: group.group_id,
+                            title: group.base_name,
+                            target_model_id: target.model_id.clone(),
+                            target_quant: Some(target.quant.clone()),
+                            target_size_bytes: target.size_bytes,
+                            target_is_downloaded: target.is_downloaded,
+                            target_is_downloading: target.is_downloading,
+                            target_is_selected: target.model_id == selected_id
+                                && target.is_downloaded,
+                            group_has_local,
+                            group_has_selected,
+                            downloaded_quant_count,
+                            is_recommended: group.is_recommended,
+                            meta,
+                            quant_options: group.options,
+                        });
+                    } else {
+                        let is_selected = m.id == selected_id && m.is_downloaded;
+                        rows.push(ModelDisplayRow {
+                            group_id: m.id.clone(),
+                            title: m.name.clone(),
+                            target_model_id: m.id.clone(),
+                            target_quant: infer_quant_from_filename(&m.filename),
+                            target_size_bytes: m.size_mb * 1024 * 1024,
+                            target_is_downloaded: m.is_downloaded,
+                            target_is_downloading: m.is_downloading,
+                            target_is_selected: is_selected,
+                            group_has_local: m.is_downloaded || m.is_downloading,
+                            group_has_selected: is_selected,
+                            downloaded_quant_count: usize::from(m.is_downloaded),
+                            is_recommended: m.is_recommended,
+                            meta: m.clone(),
+                            quant_options: Vec::new(),
+                        });
+                    }
+                }
+
+                let filtered: Vec<ModelDisplayRow> = rows
                     .into_iter()
-                    .filter(|m| {
-                        if only_live && !m.supports_streaming {
+                    .filter(|r| {
+                        if only_live && !r.meta.supports_streaming {
                             return false;
                         }
-                        if only_translate && !m.supports_translation {
+                        if only_translate && !r.meta.supports_translation {
                             return false;
                         }
                         if query.is_empty() {
                             return true;
                         }
-                        let langs = m.supported_languages.join(" ");
-                        let hay = format!("{} {} {} {}", m.name, m.description, m.id, langs)
-                            .to_lowercase();
+                        let langs = r.meta.supported_languages.join(" ");
+                        let quants = r
+                            .quant_options
+                            .iter()
+                            .map(|o| o.quant.as_str())
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        let hay = format!(
+                            "{} {} {} {} {} {}",
+                            r.title, r.meta.description, r.group_id, r.target_model_id, langs, quants
+                        )
+                        .to_lowercase();
                         query.split_whitespace().all(|tok| hay.contains(tok))
                     })
                     .collect();
 
-                let (mut yours, mut available): (Vec<ModelInfo>, Vec<ModelInfo>) = all_models
-                    .into_iter()
-                    .partition(|m| m.is_downloaded || m.is_downloading);
+                let (mut yours, mut available): (Vec<ModelDisplayRow>, Vec<ModelDisplayRow>) =
+                    filtered.into_iter().partition(|r| r.group_has_local);
 
                 yours.sort_by(|a, b| {
-                    let a_active = a.id == selected_id;
-                    let b_active = b.id == selected_id;
-                    b_active
-                        .cmp(&a_active)
-                        .then_with(|| b.is_downloading.cmp(&a.is_downloading))
-                        .then_with(|| a.name.cmp(&b.name))
+                    b.group_has_selected
+                        .cmp(&a.group_has_selected)
+                        .then_with(|| b.target_is_downloading.cmp(&a.target_is_downloading))
+                        .then_with(|| a.title.cmp(&b.title))
                 });
 
                 available.sort_by(|a, b| {
                     b.is_recommended
                         .cmp(&a.is_recommended)
                         .then_with(|| {
-                            b.accuracy_score
-                                .partial_cmp(&a.accuracy_score)
+                            b.meta
+                                .accuracy_score
+                                .partial_cmp(&a.meta.accuracy_score)
                                 .unwrap_or(std::cmp::Ordering::Equal)
                         })
-                        .then_with(|| a.name.cmp(&b.name))
+                        .then_with(|| a.title.cmp(&b.title))
                 });
 
                 if yours.is_empty() && available.is_empty() {
@@ -230,14 +350,20 @@ impl ModelsPage {
 
                 if !yours.is_empty() {
                     list_box.append(&build_section_row("YOUR MODELS", false));
-                    for m in &yours {
-                        let initial_pct = last_progress.borrow().get(&m.id).copied().unwrap_or(0.0);
+                    for r in &yours {
+                        let initial_pct = last_progress
+                            .borrow()
+                            .get(&r.target_model_id)
+                            .copied()
+                            .unwrap_or(0.0);
                         let row = build_model_row(
                             &ctx,
-                            m,
-                            m.id == selected_id,
+                            r,
+                            &selected_id,
                             initial_pct,
                             &downloads,
+                            &chosen_quants,
+                            &schedule_refresh,
                             &cols,
                         );
                         list_box.append(&row);
@@ -246,15 +372,28 @@ impl ModelsPage {
 
                 if !available.is_empty() {
                     list_box.append(&build_section_row("AVAILABLE MODELS", !yours.is_empty()));
-                    for m in &available {
-                        let initial_pct = last_progress.borrow().get(&m.id).copied().unwrap_or(0.0);
-                        let row =
-                            build_model_row(&ctx, m, false, initial_pct, &downloads, &cols);
+                    for r in &available {
+                        let initial_pct = last_progress
+                            .borrow()
+                            .get(&r.target_model_id)
+                            .copied()
+                            .unwrap_or(0.0);
+                        let row = build_model_row(
+                            &ctx,
+                            r,
+                            &selected_id,
+                            initial_pct,
+                            &downloads,
+                            &chosen_quants,
+                            &schedule_refresh,
+                            &cols,
+                        );
                         list_box.append(&row);
                     }
                 }
             })
         };
+        *refresh_slot.borrow_mut() = Some(refresh_fn.clone());
 
         {
             let r = refresh_fn.clone();
@@ -269,7 +408,7 @@ impl ModelsPage {
             translate_toggle.connect_toggled(move |_| r());
         }
 
-        // Row click activates downloaded model or downloads remote model (Handy behavior)
+        // Row click activates downloaded quant or downloads selected quant
         {
             let ctx_act = ctx.clone();
             list_box.connect_row_activated(move |_, row| {
@@ -278,19 +417,21 @@ impl ModelsPage {
                 if id.is_empty() || id.starts_with("__") {
                     return;
                 }
-                let Some(info) = ctx_act.core.model_manager.get_model_info(id) else {
-                    return;
-                };
-                if info.is_downloading {
-                    return;
-                }
-                if info.is_downloaded {
-                    if ctx_act.core.settings().selected_model == info.id {
+                if let Some(info) = ctx_act.core.model_manager.get_model_info(id) {
+                    if info.is_downloading {
                         return;
                     }
-                    select_model(&ctx_act, &info.id, &info.name);
-                } else {
-                    start_download(&ctx_act, &info.id, &info.name);
+                    if info.is_downloaded {
+                        if ctx_act.core.settings().selected_model == info.id {
+                            return;
+                        }
+                        select_model(&ctx_act, &info.id, &info.name);
+                    } else {
+                        start_download(&ctx_act, &info.id, &info.name);
+                    }
+                } else if let Some((desc, file)) = untype_core::catalog::quant_by_model_id(id) {
+                    let display = format!("{} ({})", desc.name, file.quant);
+                    start_download(&ctx_act, id, &display);
                 }
             });
         }
@@ -412,6 +553,9 @@ fn build_table_header(cols: &TableColumns) -> gtk::Box {
         .build();
     h.append(&model_lbl);
 
+    let quant_lbl = gtk::Label::new(Some("QUANT"));
+    h.append(&make_col_cell(&cols.quant, &quant_lbl, gtk::Align::Center));
+
     let acc_lbl = gtk::Label::new(Some("ACCURACY"));
     h.append(&make_col_cell(&cols.accuracy, &acc_lbl, gtk::Align::Center));
 
@@ -449,34 +593,38 @@ fn build_section_row(title: &str, top_border: bool) -> gtk::ListBoxRow {
     row
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_model_row(
     ctx: &UiContext,
-    m: &ModelInfo,
-    is_selected: bool,
+    r: &ModelDisplayRow,
+    selected_id: &str,
     initial_pct: f64,
     downloads: &Rc<RefCell<HashMap<String, DownloadRowHandles>>>,
+    chosen_quants: &Rc<RefCell<HashMap<String, String>>>,
+    schedule_refresh: &Rc<dyn Fn()>,
     cols: &TableColumns,
 ) -> gtk::ListBoxRow {
+    let m = &r.meta;
     let row = gtk::ListBoxRow::new();
-    row.set_activatable(!m.is_downloading);
-    row.set_widget_name(&m.id);
+    row.set_activatable(!r.target_is_downloading);
+    row.set_widget_name(&r.target_model_id);
 
     let h = gtk::Box::new(gtk::Orientation::Horizontal, COL_GAP);
     h.add_css_class("untype-model-row");
-    if is_selected {
+    if r.target_is_selected {
         h.add_css_class("untype-model-row-active");
     }
 
     // 1. Left status mark
-    let mark_widget: gtk::Widget = if m.is_downloading {
+    let mark_widget: gtk::Widget = if r.target_is_downloading {
         let icon = gtk::Image::from_icon_name("folder-download-symbolic");
         icon.add_css_class("accent");
         icon.upcast()
-    } else if is_selected {
+    } else if r.target_is_selected {
         let icon = gtk::Image::from_icon_name("radio-checked-symbolic");
         icon.add_css_class("accent");
         icon.upcast()
-    } else if m.is_downloaded {
+    } else if r.target_is_downloaded {
         let icon = gtk::Image::from_icon_name("radio-symbolic");
         icon.add_css_class("dim-label");
         icon.upcast()
@@ -495,16 +643,16 @@ fn build_model_row(
 
     let title_line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     let name_lbl = gtk::Label::builder()
-        .label(&m.name)
+        .label(&r.title)
         .halign(gtk::Align::Start)
         .ellipsize(gtk::pango::EllipsizeMode::End)
         .css_classes(["heading"])
         .build();
     title_line.append(&name_lbl);
 
-    if is_selected {
+    if r.target_is_selected {
         title_line.append(&make_badge("Active", "untype-badge-accent"));
-    } else if m.is_recommended {
+    } else if r.is_recommended {
         title_line.append(&make_badge("Recommended", ""));
     }
     if m.supports_streaming {
@@ -518,13 +666,13 @@ fn build_model_row(
     }
     info_col.append(&title_line);
 
-    let size_text = if m.size_mb > 0 {
-        format_bytes(m.size_mb * 1024 * 1024)
+    let size_text = if r.target_size_bytes > 0 {
+        format_bytes(r.target_size_bytes)
     } else {
         "—".to_string()
     };
 
-    let sub_lbl = if m.is_downloading {
+    let sub_lbl = if r.target_is_downloading {
         gtk::Label::builder()
             .label(format_download_line(initial_pct, &size_text))
             .halign(gtk::Align::Start)
@@ -542,6 +690,9 @@ fn build_model_row(
         if !m.description.is_empty() {
             sub_parts.push(m.description.clone());
         }
+        if r.downloaded_quant_count > 1 {
+            sub_parts.push(format!("{} quants downloaded", r.downloaded_quant_count));
+        }
         gtk::Label::builder()
             .label(sub_parts.join(" · "))
             .halign(gtk::Align::Start)
@@ -553,7 +704,17 @@ fn build_model_row(
     info_col.append(&sub_lbl);
     h.append(&info_col);
 
-    // 3. Accuracy Grade Chip (centered inside shared `cols.accuracy` width)
+    // 3. Quantization column (inline popover picker when multiple quants exist)
+    let quant_widget = build_quant_cell(
+        ctx,
+        r,
+        selected_id,
+        chosen_quants,
+        schedule_refresh,
+    );
+    h.append(&make_col_cell(&cols.quant, &quant_widget, gtk::Align::Center));
+
+    // 4. Accuracy Grade Chip (centered inside shared `cols.accuracy` width)
     let (grade_lbl, grade_css) = accuracy_grade(m.accuracy_score, m.is_custom);
     let chip = gtk::Label::builder()
         .label(grade_lbl)
@@ -566,19 +727,23 @@ fn build_model_row(
         .build();
     h.append(&make_col_cell(&cols.accuracy, &chip, gtk::Align::Center));
 
-    // 4. Speed 4-Bar Meter (centered inside shared `cols.speed` width)
+    // 5. Speed 4-Bar Meter (centered inside shared `cols.speed` width)
     let spd_bar = build_speed_bars(m.speed_score, m.is_custom);
     h.append(&make_col_cell(&cols.speed, &spd_bar, gtk::Align::Center));
 
-    // 5. Size column (right-aligned inside shared `cols.size` width)
+    // 6. Size column (right-aligned inside shared `cols.size` width)
     let size_lbl = gtk::Label::builder()
         .label(&size_text)
         .css_classes(["caption", "dim-label", "untype-tabular"])
         .build();
     h.append(&make_col_cell(&cols.size, &size_lbl, gtk::Align::End));
 
-    // 6. Action slot (Progress Ring + Cancel while downloading / Delete / Download)
-    let act_btn: gtk::Button = if m.is_downloading {
+    // 7. Action slot (Progress Ring + Cancel while downloading / Delete / Download)
+    let target_display_name = match &r.target_quant {
+        Some(q) => format!("{} ({q})", r.title),
+        None => r.title.clone(),
+    };
+    let act_btn: gtk::Button = if r.target_is_downloading {
         let fraction = Rc::new(Cell::new((initial_pct / 100.0).clamp(0.0, 1.0)));
         let ring = build_progress_ring(fraction.clone());
         let cancel_btn = gtk::Button::builder()
@@ -590,12 +755,12 @@ fn build_model_row(
             .css_classes(["flat", "circular"])
             .build();
         let mm = ctx.core.model_manager.clone();
-        let id = m.id.clone();
+        let id = r.target_model_id.clone();
         cancel_btn.connect_clicked(move |_| {
             let _ = mm.cancel_download(&id);
         });
         downloads.borrow_mut().insert(
-            m.id.clone(),
+            r.target_model_id.clone(),
             DownloadRowHandles {
                 fraction,
                 ring,
@@ -605,16 +770,21 @@ fn build_model_row(
             },
         );
         cancel_btn
-    } else if m.is_downloaded {
+    } else if r.target_is_downloaded {
         let del_btn = gtk::Button::builder()
             .icon_name("user-trash-symbolic")
-            .tooltip_text("Delete model")
+            .tooltip_text(format!("Delete {target_display_name}"))
             .css_classes(["flat"])
             .build();
         let ctx_d = ctx.clone();
-        let id = m.id.clone();
-        let name = m.name.clone();
+        let id = r.target_model_id.clone();
+        let group_id = r.group_id.clone();
+        let name = target_display_name;
+        let chosen_d = chosen_quants.clone();
         del_btn.connect_clicked(move |_| {
+            if chosen_d.borrow().get(&group_id).map(String::as_str) == Some(id.as_str()) {
+                chosen_d.borrow_mut().remove(&group_id);
+            }
             match ctx_d.core.model_manager.delete_model(&id) {
                 Ok(()) => {
                     if ctx_d.core.settings().selected_model == id {
@@ -629,12 +799,12 @@ fn build_model_row(
     } else {
         let dl_btn = gtk::Button::builder()
             .icon_name("document-save-symbolic")
-            .tooltip_text(format!("Download {}", m.name))
+            .tooltip_text(format!("Download {target_display_name}"))
             .css_classes(["flat"])
             .build();
         let ctx_dl = ctx.clone();
-        let id = m.id.clone();
-        let name = m.name.clone();
+        let id = r.target_model_id.clone();
+        let name = target_display_name;
         dl_btn.connect_clicked(move |btn| {
             btn.set_sensitive(false);
             start_download(&ctx_dl, &id, &name);
@@ -645,6 +815,210 @@ fn build_model_row(
 
     row.set_child(Some(&h));
     row
+}
+
+fn build_quant_cell(
+    ctx: &UiContext,
+    r: &ModelDisplayRow,
+    selected_id: &str,
+    chosen_quants: &Rc<RefCell<HashMap<String, String>>>,
+    schedule_refresh: &Rc<dyn Fn()>,
+) -> gtk::Widget {
+    if r.quant_options.len() > 1 {
+        let label_text = r.target_quant.as_deref().unwrap_or("—");
+        let inner = gtk::Box::new(gtk::Orientation::Horizontal, 3);
+        inner.append(&gtk::Label::new(Some(label_text)));
+        let arrow = gtk::Image::from_icon_name("pan-down-symbolic");
+        arrow.set_pixel_size(12);
+        inner.append(&arrow);
+
+        let pop = gtk::Popover::new();
+        let pop_box = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        pop_box.set_margin_top(6);
+        pop_box.set_margin_bottom(6);
+        pop_box.set_margin_start(6);
+        pop_box.set_margin_end(6);
+
+        let hdr = gtk::Label::builder()
+            .label("Quantization")
+            .halign(gtk::Align::Start)
+            .xalign(0.0)
+            .margin_start(8)
+            .margin_bottom(4)
+            .css_classes(["caption", "dim-label"])
+            .build();
+        pop_box.append(&hdr);
+
+        for opt in &r.quant_options {
+            let row_btn = gtk::Button::builder()
+                .css_classes(["flat"])
+                .build();
+            let rh = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+            rh.set_width_request(248);
+
+            let q_lbl = gtk::Label::builder()
+                .label(&opt.quant)
+                .width_chars(7)
+                .xalign(0.0)
+                .css_classes(["heading", "untype-tabular"])
+                .build();
+            rh.append(&q_lbl);
+
+            let hint = quant_hint(&opt.quant, opt.is_default);
+            let h_lbl = gtk::Label::builder()
+                .label(hint)
+                .hexpand(true)
+                .xalign(0.0)
+                .css_classes(["caption", "dim-label"])
+                .build();
+            rh.append(&h_lbl);
+
+            let opt_is_active = opt.is_downloaded && opt.model_id == selected_id;
+            if opt_is_active {
+                let badge = make_badge("Active", "untype-badge-accent");
+                rh.append(&badge);
+            } else if opt.is_downloaded {
+                let chk = gtk::Image::from_icon_name("object-select-symbolic");
+                chk.add_css_class("accent");
+                chk.set_tooltip_text(Some("Downloaded"));
+                rh.append(&chk);
+            }
+
+            let s_lbl = gtk::Label::builder()
+                .label(format_bytes(opt.size_bytes))
+                .css_classes(["caption", "dim-label", "untype-tabular"])
+                .build();
+            rh.append(&s_lbl);
+
+            row_btn.set_child(Some(&rh));
+
+            let ctx_p = ctx.clone();
+            let chosen_p = chosen_quants.clone();
+            let refresh_p = schedule_refresh.clone();
+            let pop_p = pop.clone();
+            let group_id = r.group_id.clone();
+            let opt_id = opt.model_id.clone();
+            let opt_downloaded = opt.is_downloaded;
+            let opt_display = format!("{} ({})", r.title, opt.quant);
+
+            row_btn.connect_clicked(move |_| {
+                pop_p.popdown();
+                chosen_p
+                    .borrow_mut()
+                    .insert(group_id.clone(), opt_id.clone());
+                if opt_downloaded && ctx_p.core.settings().selected_model != opt_id {
+                    select_model(&ctx_p, &opt_id, &opt_display);
+                }
+                refresh_p();
+            });
+
+            pop_box.append(&row_btn);
+        }
+
+        pop.set_child(Some(&pop_box));
+
+        let menu_btn = gtk::MenuButton::builder()
+            .child(&inner)
+            .popover(&pop)
+            .tooltip_text("Choose quantization")
+            .sensitive(!r.target_is_downloading)
+            .css_classes(["flat", "untype-tabular"])
+            .build();
+        menu_btn.upcast()
+    } else if let Some(ref q) = r.target_quant {
+        gtk::Label::builder()
+            .label(q)
+            .css_classes(["untype-badge-quant"])
+            .build()
+            .upcast()
+    } else {
+        gtk::Label::builder()
+            .label("—")
+            .css_classes(["caption", "dim-label"])
+            .build()
+            .upcast()
+    }
+}
+
+fn pick_display_quant<'a>(
+    options: &'a [CatalogQuantOption],
+    chosen_id: Option<&str>,
+    selected_id: &str,
+) -> Option<&'a CatalogQuantOption> {
+    if options.is_empty() {
+        return None;
+    }
+    if let Some(downloading) = options.iter().find(|o| o.is_downloading) {
+        return Some(downloading);
+    }
+    if let Some(id) = chosen_id {
+        if let Some(found) = options.iter().find(|o| o.model_id == id) {
+            return Some(found);
+        }
+    }
+    if let Some(active) = options
+        .iter()
+        .find(|o| o.model_id == selected_id && o.is_downloaded)
+    {
+        return Some(active);
+    }
+    if let Some(default_dl) = options.iter().find(|o| o.is_default && o.is_downloaded) {
+        return Some(default_dl);
+    }
+    if let Some(any_dl) = options.iter().find(|o| o.is_downloaded) {
+        return Some(any_dl);
+    }
+    options
+        .iter()
+        .find(|o| o.is_default)
+        .or_else(|| options.first())
+}
+
+fn quant_hint(quant: &str, is_default: bool) -> &'static str {
+    if is_default {
+        return "Recommended";
+    }
+    match quant.to_ascii_uppercase().as_str() {
+        "F32" => "Full precision",
+        "BF16" => "Half precision (bf16)",
+        "F16" => "Half precision",
+        "Q8_0" => "High quality",
+        "Q6_K" => "Near-lossless",
+        "Q5_K_M" | "Q5_K_S" | "Q5_1" | "Q5_0" => "Compact",
+        "Q4_K_M" | "Q4_K_S" | "Q4_1" | "Q4_0" => "Smallest",
+        _ => "",
+    }
+}
+
+fn infer_quant_from_filename(filename: &str) -> Option<String> {
+    let stem = filename
+        .strip_suffix(".gguf")
+        .or_else(|| filename.strip_suffix(".GGUF"))?;
+    let is_quant_token = |tok: &str| -> bool {
+        let u = tok.to_ascii_uppercase();
+        if matches!(u.as_str(), "F32" | "F16" | "BF16") {
+            return true;
+        }
+        if let Some(rest) = u.strip_prefix("IQ").or_else(|| u.strip_prefix('Q')) {
+            return rest.chars().next().is_some_and(|c| c.is_ascii_digit())
+                && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        }
+        false
+    };
+    if let Some((_, tail)) = stem.rsplit_once(['-', '.']) {
+        if is_quant_token(tail) {
+            return Some(tail.to_ascii_uppercase());
+        }
+    }
+    for (idx, ch) in stem.char_indices() {
+        if ch == '_' {
+            let tail = &stem[idx + 1..];
+            if is_quant_token(tail) {
+                return Some(tail.to_ascii_uppercase());
+            }
+        }
+    }
+    None
 }
 
 /// Circular Cairo progress ring with a subtle centered stop square (replaces
@@ -781,4 +1155,74 @@ fn build_speed_bars(score: f32, is_custom: bool) -> gtk::DrawingArea {
     });
 
     area
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn opt(id: &str, quant: &str, is_default: bool, dl: bool, ing: bool) -> CatalogQuantOption {
+        CatalogQuantOption {
+            model_id: id.into(),
+            quant: quant.into(),
+            filename: format!("m-{quant}.gguf"),
+            size_bytes: 100,
+            is_default,
+            is_downloaded: dl,
+            is_downloading: ing,
+        }
+    }
+
+    #[test]
+    fn pick_display_quant_respects_downloading_chosen_active_and_default_priority() {
+        let opts = vec![
+            opt("m/f16", "F16", false, false, false),
+            opt("m/q8", "Q8_0", true, false, false),
+            opt("m/q4", "Q4_K_M", false, true, false),
+        ];
+        // Downloaded alternate wins over undownloaded default when nothing chosen/active.
+        assert_eq!(
+            pick_display_quant(&opts, None, "").unwrap().model_id,
+            "m/q4"
+        );
+        // Explicit user choice overrides downloaded alternate (e.g. previewing F16 to download).
+        assert_eq!(
+            pick_display_quant(&opts, Some("m/f16"), "m/q4")
+                .unwrap()
+                .model_id,
+            "m/f16"
+        );
+        // Active downloading quant always takes top priority.
+        let opts_dl = vec![
+            opt("m/f16", "F16", false, false, true),
+            opt("m/q8", "Q8_0", true, true, false),
+        ];
+        assert_eq!(
+            pick_display_quant(&opts_dl, Some("m/q8"), "m/q8")
+                .unwrap()
+                .model_id,
+            "m/f16"
+        );
+    }
+
+    #[test]
+    fn infer_quant_extracts_common_gguf_quant_tags() {
+        assert_eq!(
+            infer_quant_from_filename("cohere-transcribe-2.0-Q4_K_M.gguf").as_deref(),
+            Some("Q4_K_M")
+        );
+        assert_eq!(
+            infer_quant_from_filename("whisper-medium-q8_0.gguf").as_deref(),
+            Some("Q8_0")
+        );
+        assert_eq!(
+            infer_quant_from_filename("custom.BF16.gguf").as_deref(),
+            Some("BF16")
+        );
+        assert_eq!(
+            infer_quant_from_filename("custom_IQ4_XS.gguf").as_deref(),
+            Some("IQ4_XS")
+        );
+        assert_eq!(infer_quant_from_filename("legacy-model.bin"), None);
+    }
 }
