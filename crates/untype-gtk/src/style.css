@@ -87,12 +87,22 @@ listbox.untype-model-list > row {
   background-color: color-mix(in srgb, var(--accent-bg-color) 11%, transparent);
 }
 
+.untype-model-row-dim {
+  opacity: 0.58;
+}
+
 .untype-grade-chip {
   font-size: 0.78em;
   font-weight: 700;
   padding: 2px 6px;
   border-radius: 6px;
   min-width: 28px;
+}
+
+.untype-grade-chip-dense {
+  font-size: 0.73em;
+  padding: 2px 4px;
+  min-width: 24px;
 }
 
 .untype-grade-a {
@@ -106,7 +116,19 @@ listbox.untype-model-list > row {
 }
 
 .untype-grade-c {
-  background-color: color-mix(in srgb, currentColor 10%, transparent);
+  background-color: color-mix(in srgb, var(--warning-bg-color) 18%, transparent);
+  color: var(--warning-color);
+}
+
+.untype-grade-d {
+  background-color: color-mix(in srgb, var(--error-bg-color) 16%, transparent);
+  color: var(--error-color);
+}
+
+.untype-grade-none {
+  background-color: transparent;
+  opacity: 0.45;
+  font-weight: 500;
 }
 
 .untype-tabular {
@@ -127,6 +149,23 @@ listbox.untype-model-list > row {
 button.untype-vocab-pill {
   min-height: 26px;
   padding: 2px 10px;
+}
+
+/* Blue accent language chips in General -> Languages you speak */
+.untype-lang-chip {
+  padding: 2px 4px 2px 10px;
+  border-radius: 999px;
+  background-color: color-mix(in srgb, var(--accent-bg-color) 15%, transparent);
+  color: var(--accent-color);
+  font-size: 0.85em;
+  font-weight: 600;
+}
+
+button.untype-lang-chip-x {
+  min-height: 20px;
+  min-width: 20px;
+  padding: 0;
+  border-radius: 999px;
 }
 
 /* History audio player bar & collapsible original transcript */

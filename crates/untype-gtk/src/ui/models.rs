@@ -10,7 +10,9 @@ use libadwaita::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use untype_core::catalog::{self, GradeLetter};
 use untype_core::context::async_runtime;
+use untype_core::languages::language_name;
 use untype_core::managers::model::{CatalogQuantOption, ModelInfo};
 use untype_core::paths;
 use untype_core::Emitter;
@@ -18,6 +20,8 @@ use untype_core::Emitter;
 use crate::ui::{format_bytes, make_badge, UiContext, CONTENT_MAX_WIDTH};
 
 const COL_GAP: i32 = 12;
+const DENSE_COL_GAP: i32 = 8;
+const MIN_MODEL_COL_WIDTH: i32 = 220;
 
 type RefreshCallback = Rc<dyn Fn()>;
 
@@ -37,18 +41,20 @@ struct DownloadRowHandles {
 struct TableColumns {
     mark: gtk::SizeGroup,
     quant: gtk::SizeGroup,
-    accuracy: gtk::SizeGroup,
+    grades: Vec<gtk::SizeGroup>,
     speed: gtk::SizeGroup,
     size: gtk::SizeGroup,
     action: gtk::SizeGroup,
 }
 
 impl TableColumns {
-    fn new() -> Self {
+    fn new(grade_count: usize) -> Self {
         Self {
             mark: gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal),
             quant: gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal),
-            accuracy: gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal),
+            grades: (0..grade_count)
+                .map(|_| gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal))
+                .collect(),
             speed: gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal),
             size: gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal),
             action: gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal),
@@ -71,6 +77,8 @@ struct ModelDisplayRow {
     group_has_selected: bool,
     downloaded_quant_count: usize,
     is_recommended: bool,
+    missing_lang_count: usize,
+    spoken_avg_error: Option<f64>,
     meta: ModelInfo,
     quant_options: Vec<CatalogQuantOption>,
 }
@@ -151,16 +159,27 @@ impl ModelsPage {
         card.add_css_class("card");
         card.set_overflow(gtk::Overflow::Hidden);
 
-        let cols = TableColumns::new();
+        // Horizontal scroll safeguard inside the card so picking many spoken
+        // languages on a narrow window never crushes the Model name column.
+        let h_scroller = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Automatic)
+            .vscrollbar_policy(gtk::PolicyType::Never)
+            .hexpand(true)
+            .build();
+        let table_inner = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        table_inner.set_hexpand(true);
 
-        // Aligned column header row sharing `TableColumns` SizeGroups with every data row
-        card.append(&build_table_header(&cols));
+        let header_slot = adw::Bin::new();
+        table_inner.append(&header_slot);
 
         let list_box = gtk::ListBox::builder()
             .selection_mode(gtk::SelectionMode::None)
             .css_classes(["untype-model-list"])
             .build();
-        card.append(&list_box);
+        table_inner.append(&list_box);
+
+        h_scroller.set_child(Some(&table_inner));
+        card.append(&h_scroller);
 
         table_clamp.set_child(Some(&card));
         scrolled.set_child(Some(&table_clamp));
@@ -189,6 +208,7 @@ impl ModelsPage {
 
         let refresh_fn: Rc<dyn Fn()> = {
             let ctx = ctx.clone();
+            let header_slot = header_slot.clone();
             let list_box = list_box.clone();
             let downloads = downloads.clone();
             let last_progress = last_progress.clone();
@@ -197,7 +217,6 @@ impl ModelsPage {
             let search_entry = search_entry.clone();
             let live_toggle = live_toggle.clone();
             let translate_toggle = translate_toggle.clone();
-            let cols = cols.clone();
 
             Rc::new(move || {
                 while let Some(child) = list_box.first_child() {
@@ -205,7 +224,21 @@ impl ModelsPage {
                 }
                 downloads.borrow_mut().clear();
 
-                let selected_id = ctx.core.settings().selected_model;
+                let settings = ctx.core.settings();
+                let selected_id = settings.selected_model;
+                let spoken_langs = catalog::effective_spoken_languages(&settings.spoken_languages);
+                let dense = spoken_langs.len() >= 4;
+                let col_gap = if dense { DENSE_COL_GAP } else { COL_GAP };
+                let enforce_min_model_w = spoken_langs.len() > 2;
+                let cols = TableColumns::new(spoken_langs.len());
+
+                header_slot.set_child(Some(&build_table_header(
+                    &cols,
+                    &spoken_langs,
+                    col_gap,
+                    enforce_min_model_w,
+                )));
+
                 let query = search_entry.text().trim().to_lowercase();
                 let only_live = live_toggle.is_active();
                 let only_translate = translate_toggle.is_active();
@@ -245,6 +278,15 @@ impl ModelsPage {
                             .any(|o| o.model_id == selected_id && o.is_downloaded);
                         let downloaded_quant_count =
                             group.options.iter().filter(|o| o.is_downloaded).count();
+                        let missing_lang_count = spoken_langs
+                            .iter()
+                            .filter(|l| !catalog::model_supports_language(&meta.supported_languages, l))
+                            .count();
+                        let spoken_avg_error = if missing_lang_count == 0 {
+                            catalog::geometric_mean_error(&target.model_id, &spoken_langs)
+                        } else {
+                            None
+                        };
 
                         rows.push(ModelDisplayRow {
                             group_id: group.group_id,
@@ -260,11 +302,24 @@ impl ModelsPage {
                             group_has_selected,
                             downloaded_quant_count,
                             is_recommended: group.is_recommended,
+                            missing_lang_count,
+                            spoken_avg_error,
                             meta,
                             quant_options: group.options,
                         });
                     } else {
                         let is_selected = m.id == selected_id && m.is_downloaded;
+                        let missing_lang_count = if m.is_custom && m.supported_languages.is_empty()
+                        {
+                            0
+                        } else {
+                            spoken_langs
+                                .iter()
+                                .filter(|l| {
+                                    !catalog::model_supports_language(&m.supported_languages, l)
+                                })
+                                .count()
+                        };
                         rows.push(ModelDisplayRow {
                             group_id: m.id.clone(),
                             title: m.name.clone(),
@@ -278,6 +333,8 @@ impl ModelsPage {
                             group_has_selected: is_selected,
                             downloaded_quant_count: usize::from(m.is_downloaded),
                             is_recommended: m.is_recommended,
+                            missing_lang_count,
+                            spoken_avg_error: None,
                             meta: m.clone(),
                             quant_options: Vec::new(),
                         });
@@ -312,8 +369,18 @@ impl ModelsPage {
                     })
                     .collect();
 
-                let (mut yours, mut available): (Vec<ModelDisplayRow>, Vec<ModelDisplayRow>) =
-                    filtered.into_iter().partition(|r| r.group_has_local);
+                let mut yours: Vec<ModelDisplayRow> = Vec::new();
+                let mut fits: Vec<ModelDisplayRow> = Vec::new();
+                let mut partial: Vec<ModelDisplayRow> = Vec::new();
+                for r in filtered {
+                    if r.group_has_local {
+                        yours.push(r);
+                    } else if r.missing_lang_count == 0 {
+                        fits.push(r);
+                    } else {
+                        partial.push(r);
+                    }
+                }
 
                 yours.sort_by(|a, b| {
                     b.group_has_selected
@@ -322,9 +389,15 @@ impl ModelsPage {
                         .then_with(|| a.title.cmp(&b.title))
                 });
 
-                available.sort_by(|a, b| {
-                    b.is_recommended
-                        .cmp(&a.is_recommended)
+                let english_only = spoken_langs.len() == 1 && spoken_langs[0] == "en";
+                fits.sort_by(|a, b| {
+                    let rec_cmp = if english_only {
+                        b.is_recommended.cmp(&a.is_recommended)
+                    } else {
+                        std::cmp::Ordering::Equal
+                    };
+                    rec_cmp
+                        .then_with(|| compare_opt_error(a.spoken_avg_error, b.spoken_avg_error))
                         .then_with(|| {
                             b.meta
                                 .accuracy_score
@@ -334,7 +407,19 @@ impl ModelsPage {
                         .then_with(|| a.title.cmp(&b.title))
                 });
 
-                if yours.is_empty() && available.is_empty() {
+                partial.sort_by(|a, b| {
+                    a.missing_lang_count
+                        .cmp(&b.missing_lang_count)
+                        .then_with(|| {
+                            b.meta
+                                .accuracy_score
+                                .partial_cmp(&a.meta.accuracy_score)
+                                .unwrap_or(std::cmp::Ordering::Equal)
+                        })
+                        .then_with(|| a.title.cmp(&b.title))
+                });
+
+                if yours.is_empty() && fits.is_empty() && partial.is_empty() {
                     let empty = gtk::ListBoxRow::new();
                     empty.set_activatable(false);
                     let lbl = gtk::Label::builder()
@@ -348,6 +433,15 @@ impl ModelsPage {
                     return;
                 }
 
+                let best_fit_id = if !english_only {
+                    fits.first()
+                        .filter(|r| r.spoken_avg_error.is_some())
+                        .map(|r| r.group_id.clone())
+                } else {
+                    None
+                };
+
+                let mut has_prev = false;
                 if !yours.is_empty() {
                     list_box.append(&build_section_row("YOUR MODELS", false));
                     for r in &yours {
@@ -360,6 +454,12 @@ impl ModelsPage {
                             &ctx,
                             r,
                             &selected_id,
+                            &spoken_langs,
+                            dense,
+                            col_gap,
+                            enforce_min_model_w,
+                            false,
+                            false,
                             initial_pct,
                             &downloads,
                             &chosen_quants,
@@ -368,11 +468,47 @@ impl ModelsPage {
                         );
                         list_box.append(&row);
                     }
+                    has_prev = true;
                 }
 
-                if !available.is_empty() {
-                    list_box.append(&build_section_row("AVAILABLE MODELS", !yours.is_empty()));
-                    for r in &available {
+                if !fits.is_empty() {
+                    let sec_title = if spoken_langs.len() > 1 {
+                        "FITS YOUR LANGUAGES"
+                    } else {
+                        "AVAILABLE MODELS"
+                    };
+                    list_box.append(&build_section_row(sec_title, has_prev));
+                    for r in &fits {
+                        let initial_pct = last_progress
+                            .borrow()
+                            .get(&r.target_model_id)
+                            .copied()
+                            .unwrap_or(0.0);
+                        let is_best_fit = best_fit_id.as_deref() == Some(r.group_id.as_str());
+                        let row = build_model_row(
+                            &ctx,
+                            r,
+                            &selected_id,
+                            &spoken_langs,
+                            dense,
+                            col_gap,
+                            enforce_min_model_w,
+                            false,
+                            is_best_fit,
+                            initial_pct,
+                            &downloads,
+                            &chosen_quants,
+                            &schedule_refresh,
+                            &cols,
+                        );
+                        list_box.append(&row);
+                    }
+                    has_prev = true;
+                }
+
+                if !partial.is_empty() {
+                    list_box.append(&build_section_row("MISSING A LANGUAGE", has_prev));
+                    for r in &partial {
                         let initial_pct = last_progress
                             .borrow()
                             .get(&r.target_model_id)
@@ -382,6 +518,12 @@ impl ModelsPage {
                             &ctx,
                             r,
                             &selected_id,
+                            &spoken_langs,
+                            dense,
+                            col_gap,
+                            enforce_min_model_w,
+                            true,
+                            false,
                             initial_pct,
                             &downloads,
                             &chosen_quants,
@@ -537,8 +679,13 @@ fn make_col_cell(
     cell
 }
 
-fn build_table_header(cols: &TableColumns) -> gtk::Box {
-    let h = gtk::Box::new(gtk::Orientation::Horizontal, COL_GAP);
+fn build_table_header(
+    cols: &TableColumns,
+    spoken_langs: &[String],
+    col_gap: i32,
+    enforce_min_model_w: bool,
+) -> gtk::Box {
+    let h = gtk::Box::new(gtk::Orientation::Horizontal, col_gap);
     h.add_css_class("untype-table-header");
 
     let mark_spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -551,13 +698,24 @@ fn build_table_header(cols: &TableColumns) -> gtk::Box {
         .xalign(0.0)
         .hexpand(true)
         .build();
+    if enforce_min_model_w {
+        model_lbl.set_width_request(MIN_MODEL_COL_WIDTH);
+    }
     h.append(&model_lbl);
 
     let quant_lbl = gtk::Label::new(Some("QUANT"));
     h.append(&make_col_cell(&cols.quant, &quant_lbl, gtk::Align::Center));
 
-    let acc_lbl = gtk::Label::new(Some("ACCURACY"));
-    h.append(&make_col_cell(&cols.accuracy, &acc_lbl, gtk::Align::Center));
+    for (code, sg) in spoken_langs.iter().zip(cols.grades.iter()) {
+        let lang_lbl = gtk::Label::builder()
+            .label(code.to_uppercase())
+            .tooltip_text(format!(
+                "{} accuracy grade (A <5%, B 5–10%, C 10–20%, D 20–30% error)",
+                language_name(code)
+            ))
+            .build();
+        h.append(&make_col_cell(sg, &lang_lbl, gtk::Align::Center));
+    }
 
     let spd_lbl = gtk::Label::new(Some("SPEED"));
     h.append(&make_col_cell(&cols.speed, &spd_lbl, gtk::Align::Center));
@@ -598,6 +756,12 @@ fn build_model_row(
     ctx: &UiContext,
     r: &ModelDisplayRow,
     selected_id: &str,
+    spoken_langs: &[String],
+    dense: bool,
+    col_gap: i32,
+    enforce_min_model_w: bool,
+    dim_missing: bool,
+    is_best_fit: bool,
     initial_pct: f64,
     downloads: &Rc<RefCell<HashMap<String, DownloadRowHandles>>>,
     chosen_quants: &Rc<RefCell<HashMap<String, String>>>,
@@ -609,10 +773,13 @@ fn build_model_row(
     row.set_activatable(!r.target_is_downloading);
     row.set_widget_name(&r.target_model_id);
 
-    let h = gtk::Box::new(gtk::Orientation::Horizontal, COL_GAP);
+    let h = gtk::Box::new(gtk::Orientation::Horizontal, col_gap);
     h.add_css_class("untype-model-row");
     if r.target_is_selected {
         h.add_css_class("untype-model-row-active");
+    }
+    if dim_missing && r.missing_lang_count > 0 {
+        h.add_css_class("untype-model-row-dim");
     }
 
     // 1. Left status mark
@@ -640,6 +807,9 @@ fn build_model_row(
     info_col.set_hexpand(true);
     info_col.set_halign(gtk::Align::Fill);
     info_col.set_valign(gtk::Align::Center);
+    if enforce_min_model_w {
+        info_col.set_width_request(MIN_MODEL_COL_WIDTH);
+    }
 
     let title_line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     let name_lbl = gtk::Label::builder()
@@ -652,7 +822,9 @@ fn build_model_row(
 
     if r.target_is_selected {
         title_line.append(&make_badge("Active", "untype-badge-accent"));
-    } else if r.is_recommended {
+    } else if is_best_fit {
+        title_line.append(&make_badge("Best fit", "untype-badge-ok"));
+    } else if r.is_recommended && r.missing_lang_count == 0 {
         title_line.append(&make_badge("Recommended", ""));
     }
     if m.supports_streaming {
@@ -714,21 +886,33 @@ fn build_model_row(
     );
     h.append(&make_col_cell(&cols.quant, &quant_widget, gtk::Align::Center));
 
-    // 4. Accuracy Grade Chip (centered inside shared `cols.accuracy` width)
-    let (grade_lbl, grade_css) = accuracy_grade(m.accuracy_score, m.is_custom);
-    let chip = gtk::Label::builder()
-        .label(grade_lbl)
-        .css_classes(["untype-grade-chip", grade_css])
-        .tooltip_text(if m.is_custom || m.accuracy_score <= 0.0 {
-            "Unrated custom model".to_string()
-        } else {
-            format!("Accuracy score: {:.0}%", m.accuracy_score * 100.0)
-        })
-        .build();
-    h.append(&make_col_cell(&cols.accuracy, &chip, gtk::Align::Center));
+    // 4. Individual per-language Accuracy Grade Chips (one column per spoken language)
+    for (lang_code, sg) in spoken_langs.iter().zip(cols.grades.iter()) {
+        let grade = catalog::model_grade_for_language(
+            &r.target_model_id,
+            &m.supported_languages,
+            m.is_custom,
+            lang_code,
+        );
+        let tip = format_grade_tooltip(lang_code, &grade, m.is_custom);
+        let chip = gtk::Label::builder()
+            .label(grade.label)
+            .tooltip_text(tip)
+            .build();
+        chip.add_css_class("untype-grade-chip");
+        if dense {
+            chip.add_css_class("untype-grade-chip-dense");
+        }
+        chip.add_css_class(grade_css_class(grade.letter));
+        h.append(&make_col_cell(sg, &chip, gtk::Align::Center));
+    }
 
     // 5. Speed 4-Bar Meter (centered inside shared `cols.speed` width)
-    let spd_bar = build_speed_bars(m.speed_score, m.is_custom);
+    let spd_bar = build_speed_bars(
+        m.speed_score,
+        m.is_custom,
+        catalog::model_rtf(&r.target_model_id),
+    );
     h.append(&make_col_cell(&cols.speed, &spd_bar, gtk::Align::Center));
 
     // 6. Size column (right-aligned inside shared `cols.size` width)
@@ -1078,24 +1262,50 @@ fn build_progress_ring(fraction: Rc<Cell<f64>>) -> gtk::DrawingArea {
     area
 }
 
-fn accuracy_grade(score: f32, is_custom: bool) -> (&'static str, &'static str) {
-    if is_custom || score <= 0.0 {
-        return ("—", "untype-grade-c");
-    }
-    if score >= 0.88 {
-        ("A+", "untype-grade-a")
-    } else if score >= 0.78 {
-        ("A", "untype-grade-a")
-    } else if score >= 0.68 {
-        ("B+", "untype-grade-b")
-    } else if score >= 0.55 {
-        ("B", "untype-grade-b")
-    } else {
-        ("C", "untype-grade-c")
+fn compare_opt_error(a: Option<f64>, b: Option<f64>) -> std::cmp::Ordering {
+    match (a, b) {
+        (Some(x), Some(y)) => x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => std::cmp::Ordering::Equal,
     }
 }
 
-fn build_speed_bars(score: f32, is_custom: bool) -> gtk::DrawingArea {
+fn grade_css_class(letter: GradeLetter) -> &'static str {
+    match letter {
+        GradeLetter::A => "untype-grade-a",
+        GradeLetter::B => "untype-grade-b",
+        GradeLetter::C => "untype-grade-c",
+        GradeLetter::D | GradeLetter::F => "untype-grade-d",
+        GradeLetter::None => "untype-grade-none",
+    }
+}
+
+fn format_grade_tooltip(lang_code: &str, grade: &catalog::LanguageGrade, is_custom: bool) -> String {
+    let lang = language_name(lang_code);
+    if is_custom && grade.error_percent.is_none() && !grade.unsupported {
+        return format!("{lang}: Unrated custom model");
+    }
+    if grade.unsupported {
+        return format!("{lang}: Not supported by this model");
+    }
+    match grade.error_percent {
+        Some(err) => {
+            let band = match grade.letter {
+                GradeLetter::A => "Excellent",
+                GradeLetter::B => "Very good",
+                GradeLetter::C => "Usable",
+                GradeLetter::D => "Rough",
+                GradeLetter::F => "High error",
+                GradeLetter::None => "Rated",
+            };
+            format!("{lang}: {} — {band} ({err:.1}% error)", grade.label)
+        }
+        None => format!("{lang}: Supported, not benchmarked yet"),
+    }
+}
+
+fn build_speed_bars(score: f32, is_custom: bool, rtf: Option<f64>) -> gtk::DrawingArea {
     let level: usize = if is_custom || score <= 0.0 {
         0
     } else if score >= 0.82 {
@@ -1108,12 +1318,16 @@ fn build_speed_bars(score: f32, is_custom: bool) -> gtk::DrawingArea {
         1
     };
 
-    let tip = match level {
+    let base_tip = match level {
         4 => "Very fast",
         3 => "Fast",
         2 => "Moderate speed",
         1 => "Slower (heavier model)",
         _ => "Speed unrated",
+    };
+    let tip = match rtf {
+        Some(r) if r > 0.0 => format!("{base_tip} (~{:.1}s per 30s audio)", 30.0 / r),
+        _ => base_tip.to_string(),
     };
 
     let area = gtk::DrawingArea::builder()

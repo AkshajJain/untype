@@ -333,6 +333,35 @@ pub fn offers_language(identity: &str) -> bool {
     LANGUAGES.contains(identity)
 }
 
+/// Every offered transcription language identity, sorted alphabetically by its
+/// English display name.
+pub fn offered_languages() -> Vec<String> {
+    let mut langs: Vec<String> = LANGUAGES.iter().cloned().collect();
+    langs.sort_by(|a, b| {
+        crate::languages::language_name(a)
+            .cmp(&crate::languages::language_name(b))
+            .then_with(|| a.cmp(b))
+    });
+    langs
+}
+
+/// Normalize the user's configured `spoken_languages`, falling back to OS
+/// suggested languages (guaranteed to contain at least `"en"`) when empty.
+pub fn effective_spoken_languages(spoken: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for raw in spoken {
+        let id = language_identity(raw);
+        if !id.is_empty() && !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    if out.is_empty() {
+        let sys = crate::system_languages::system_languages();
+        return crate::system_languages::suggested_languages(sys.iter().map(String::as_str));
+    }
+    out
+}
+
 /// Every transcription model Handy can download, normalised into descriptors.
 pub static CATALOG: Lazy<Vec<ModelDescriptor>> = Lazy::new(|| {
     transcription_models()
@@ -502,6 +531,160 @@ pub fn rank_of(model_id: &str) -> u32 {
     RANK_BY_ID.get(model_id).copied().unwrap_or(u32::MAX)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GradeLetter {
+    A,
+    B,
+    C,
+    D,
+    F,
+    None,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LanguageGrade {
+    pub letter: GradeLetter,
+    /// Display chip text: `"A+"`, `"B−"`, `"—"` (unsupported), or `"?"` (unmeasured).
+    pub label: &'static str,
+    /// Measured WER/CER percentage from `catalog.json`, if benchmarked.
+    pub error_percent: Option<f64>,
+    pub unsupported: bool,
+}
+
+/// Map a measured WER/CER error percentage into Handy's letter grade scale
+/// (`A <= 5%`, `B <= 10%`, `C <= 20%`, `D <= 30%`, `F > 30%`).
+pub fn grade_from_error(error_percent: f64) -> LanguageGrade {
+    let (letter, label) = if error_percent <= 5.0 {
+        let lbl = if error_percent < 3.0 {
+            "A+"
+        } else if error_percent < 4.0 {
+            "A"
+        } else {
+            "A−"
+        };
+        (GradeLetter::A, lbl)
+    } else if error_percent <= 10.0 {
+        let lbl = if error_percent < 6.7 {
+            "B+"
+        } else if error_percent < 8.3 {
+            "B"
+        } else {
+            "B−"
+        };
+        (GradeLetter::B, lbl)
+    } else if error_percent <= 20.0 {
+        let lbl = if error_percent < 13.3 {
+            "C+"
+        } else if error_percent < 16.7 {
+            "C"
+        } else {
+            "C−"
+        };
+        (GradeLetter::C, lbl)
+    } else if error_percent <= 30.0 {
+        let lbl = if error_percent < 23.3 {
+            "D+"
+        } else if error_percent < 26.7 {
+            "D"
+        } else {
+            "D−"
+        };
+        (GradeLetter::D, lbl)
+    } else {
+        (GradeLetter::F, "F")
+    };
+    LanguageGrade {
+        letter,
+        label,
+        error_percent: Some(error_percent),
+        unsupported: false,
+    }
+}
+
+fn catalog_model_by_registry_id(model_id: &str) -> Option<&'static CatalogModel> {
+    transcription_models().find(|m| {
+        let Some(filename) = model_id
+            .strip_prefix(m.repository.as_str())
+            .and_then(|rest| rest.strip_prefix('/'))
+        else {
+            return false;
+        };
+        m.files.values().any(|f| f.filename == filename)
+    })
+}
+
+/// Whether a model advertising `supported_languages` hears `language`.
+pub fn model_supports_language(supported_languages: &[String], language: &str) -> bool {
+    let target = language_identity(language);
+    supported_languages
+        .iter()
+        .any(|l| language_identity(l) == target)
+}
+
+/// Measured WER/CER percentage for `(model_id, language)` from `catalog.json`.
+pub fn language_error_for_model(model_id: &str, language: &str) -> Option<f64> {
+    let m = catalog_model_by_registry_id(model_id)?;
+    let results = ROOT.results.get(&m.id)?;
+    let key = language_identity(language);
+    results.accuracy.get(&key).map(|cell| cell.error)
+}
+
+/// Per-language accuracy grade for a model (works for any quant of a catalog
+/// model as well as custom models).
+pub fn model_grade_for_language(
+    model_id: &str,
+    supported_languages: &[String],
+    is_custom: bool,
+    language: &str,
+) -> LanguageGrade {
+    if is_custom && supported_languages.is_empty() {
+        return LanguageGrade {
+            letter: GradeLetter::None,
+            label: "?",
+            error_percent: None,
+            unsupported: false,
+        };
+    }
+    if !model_supports_language(supported_languages, language) {
+        return LanguageGrade {
+            letter: GradeLetter::None,
+            label: "—",
+            error_percent: None,
+            unsupported: true,
+        };
+    }
+    match language_error_for_model(model_id, language) {
+        Some(err) => grade_from_error(err),
+        None => LanguageGrade {
+            letter: GradeLetter::None,
+            label: "?",
+            error_percent: None,
+            unsupported: false,
+        },
+    }
+}
+
+/// Geometric mean error across all `languages`, or `None` if any language lacks
+/// a benchmark measurement.
+pub fn geometric_mean_error(model_id: &str, languages: &[String]) -> Option<f64> {
+    if languages.is_empty() {
+        return None;
+    }
+    let mut sum_ln = 0.0;
+    for lang in languages {
+        let err = language_error_for_model(model_id, lang)?;
+        sum_ln += err.max(0.1).ln();
+    }
+    Some((sum_ln / languages.len() as f64).exp())
+}
+
+/// Benchmark real-time factor (accelerated preferred over CPU) for `model_id`.
+pub fn model_rtf(model_id: &str) -> Option<f64> {
+    let m = catalog_model_by_registry_id(model_id)?;
+    let perf = &ROOT.results.get(&m.id)?.performance;
+    perf.accelerated.or(perf.cpu).filter(|&v| v > 0.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -664,5 +847,33 @@ mod tests {
             .find(|m| m.id == "whisper-tiny")
             .unwrap();
         assert!(generated_description(whisper).contains("-language speech-to-text with"));
+    }
+
+    #[test]
+    fn per_language_grading_works_across_quants_and_unsupported_languages() {
+        let cohere_q4 =
+            "handy-computer/cohere-transcribe-2.0-gguf/cohere-transcribe-2.0-Q4_K_M.gguf";
+        let parakeet =
+            "handy-computer/parakeet-unified-en-0.6b-gguf/parakeet-unified-en-0.6b-Q8_0.gguf";
+
+        let en_grade = model_grade_for_language(
+            cohere_q4,
+            &["en".into(), "es".into(), "fr".into()],
+            false,
+            "en",
+        );
+        assert_eq!(en_grade.letter, GradeLetter::A);
+        assert!(en_grade.error_percent.is_some());
+        assert!(!en_grade.unsupported);
+
+        let hi_missing = model_grade_for_language(parakeet, &["en".into()], false, "hi");
+        assert_eq!(hi_missing.letter, GradeLetter::None);
+        assert_eq!(hi_missing.label, "—");
+        assert!(hi_missing.unsupported);
+
+        let avg = geometric_mean_error(cohere_q4, &["en".into(), "es".into()]);
+        assert!(avg.is_some_and(|v| v > 0.0 && v < 10.0));
+        assert!(offered_languages().contains(&"hi".to_string()));
+        assert!(offered_languages().contains(&"en".to_string()));
     }
 }
