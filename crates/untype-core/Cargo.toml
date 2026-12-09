@@ -45,7 +45,7 @@ symphonia-adapter-libopus = "0.2.9"
 sys-locale = "0.3"
 thiserror = "2"
 tokio = { version = "1.43.0", features = ["rt-multi-thread", "sync", "time", "macros", "process", "net", "io-util"] }
-transcribe-cpp = { version = "0.5.0", default-features = false, features = ["serde", "dynamic-backends"] }
+transcribe-cpp = { version = "0.6.0", default-features = false, features = ["serde", "dynamic-backends"] }
 whatlang = "0.16"
 zbus = "5"
 
