@@ -627,14 +627,26 @@ impl ModelsPage {
 }
 
 fn select_model(ctx: &UiContext, id: &str, name: &str) {
+    let core = ctx.core.clone();
     let id_owned = id.to_string();
-    ctx.core.update_settings(|s| s.selected_model = id_owned);
-    let tm = ctx.core.transcription_manager.clone();
+    let name_owned = name.to_string();
+    let ctx_done = ctx.clone();
+
+    let (tx, rx) = async_channel::bounded::<Result<(), String>>(1);
     std::thread::spawn(move || {
-        tm.initiate_model_load(true);
+        let res = core.switch_active_model(&id_owned);
+        let _ = tx.send_blocking(res);
     });
-    ctx.toast(&format!("Selected {name}"));
-    (ctx.refresh_sidebar)();
+
+    glib::spawn_future_local(async move {
+        if let Ok(res) = rx.recv().await {
+            match res {
+                Ok(()) => ctx_done.toast(&format!("Selected {name_owned}")),
+                Err(e) => ctx_done.toast(&format!("Failed to load {name_owned}: {e}")),
+            }
+            (ctx_done.refresh_sidebar)();
+        }
+    });
 }
 
 fn start_download(ctx: &UiContext, id: &str, name: &str) {
@@ -972,6 +984,13 @@ fn build_model_row(
                 Ok(()) => {
                     if ctx_d.core.settings().selected_model == id {
                         ctx_d.core.update_settings(|s| s.selected_model.clear());
+                    }
+                    let tm = ctx_d.core.transcription_manager.clone();
+                    let deleted_id = id.clone();
+                    if tm.get_current_model().as_deref() == Some(deleted_id.as_str()) {
+                        std::thread::spawn(move || {
+                            let _ = tm.unload_model();
+                        });
                     }
                     ctx_d.toast(&format!("Deleted {name}"));
                 }

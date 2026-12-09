@@ -79,10 +79,12 @@ pub fn present_onboarding(ctx: &UiContext) {
             let c = ctx.core.clone();
             let id = m.id.clone();
             use_btn.connect_clicked(move |b| {
-                c.update_settings(|s| s.selected_model = id.clone());
-                let tm = c.transcription_manager.clone();
+                let core_sw = c.clone();
+                let id_sw = id.clone();
                 std::thread::spawn(move || {
-                    tm.initiate_model_load(true);
+                    if let Err(e) = core_sw.switch_active_model(&id_sw) {
+                        log::error!("Failed to switch onboarding model {id_sw}: {e}");
+                    }
                 });
                 b.set_label("Selected");
                 b.set_sensitive(false);
@@ -113,10 +115,11 @@ pub fn present_onboarding(ctx: &UiContext) {
                     if let Ok(res) = rx.recv().await {
                         match res {
                             Ok(()) => {
-                                core_done.update_settings(|s| s.selected_model = id_sel);
-                                let tm = core_done.transcription_manager.clone();
+                                let core_sw = core_done.clone();
                                 std::thread::spawn(move || {
-                                    tm.initiate_model_load(true);
+                                    if let Err(e) = core_sw.switch_active_model(&id_sel) {
+                                        log::error!("Failed to switch onboarding model {id_sel}: {e}");
+                                    }
                                 });
                                 btn_c.set_label("Ready");
                             }

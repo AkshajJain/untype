@@ -169,6 +169,69 @@ impl UntypeCore {
         settings::write_settings(&self.app, s.clone());
         s
     }
+
+    /// Switch the active transcription model (matching Handy's `switch_active_model`):
+    /// validates the model, persists `selected_model`, unloads/skips eager load
+    /// when `ModelUnloadTimeout::Immediately` is active, otherwise loads the new
+    /// model immediately into the worker and rolls back `selected_model` on failure.
+    pub fn switch_active_model(&self, model_id: &str) -> std::result::Result<(), String> {
+        use crate::managers::transcription::ModelStateEvent;
+        use crate::notices::{self, NoticeSource};
+        use crate::settings::ModelUnloadTimeout;
+
+        self.transcription_manager.ensure_model_unlocked()?;
+
+        let _loading_guard = self
+            .transcription_manager
+            .try_start_loading()
+            .ok_or_else(|| "Model load already in progress".to_string())?;
+
+        let model_info = self
+            .model_manager
+            .get_model_info(model_id)
+            .ok_or_else(|| format!("Model not found: {model_id}"))?;
+        if !model_info.is_downloaded {
+            return Err(format!("Model not downloaded: {model_id}"));
+        }
+
+        let cur_settings = self.settings();
+        let unload_timeout = cur_settings.model_unload_timeout;
+        let old_model = cur_settings.selected_model.clone();
+
+        self.update_settings(|s| s.selected_model = model_id.to_string());
+
+        if unload_timeout == ModelUnloadTimeout::Immediately {
+            if self.transcription_manager.get_current_model().as_deref() != Some(model_id) {
+                let _ = self.transcription_manager.unload_model();
+            }
+            let _ = self.app.emit(
+                "model-state-changed",
+                ModelStateEvent {
+                    event_type: "selection_changed".to_string(),
+                    model_id: Some(model_id.to_string()),
+                    model_name: Some(model_info.name),
+                    error: None,
+                },
+            );
+            log::info!(
+                "Model selection changed to {} (not loading — unload set to Immediately).",
+                model_id
+            );
+            return Ok(());
+        }
+
+        if let Err(e) = self.transcription_manager.load_model(model_id) {
+            notices::raise(
+                &self.app,
+                self.transcription_manager
+                    .model_load_notice(model_id, &e, NoticeSource::Model),
+            );
+            self.update_settings(|s| s.selected_model = old_model);
+            return Err(e.to_string());
+        }
+
+        Ok(())
+    }
 }
 
 pub fn version() -> &'static str {

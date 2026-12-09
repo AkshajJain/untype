@@ -3,7 +3,7 @@
 //!
 //! Uses a plain `gtk::ApplicationWindow` (never `adw::ApplicationWindow`, which
 //! enforces a 200 px minimum height), disables focus, sets an empty Cairo
-//! surface input region on map, locks the Live card to fixed `400 × 96`
+//! surface input region on map, locks the Live card to fixed `450 × 96`
 //! dimensions so streaming text never expands across the screen, and smoothly
 //! fades before unmapping.
 

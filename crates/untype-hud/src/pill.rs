@@ -1,6 +1,6 @@
 //! Fixed-size floating HUD pill & 2-line auto-scrolling live transcript card.
 //!
-//! - Live mode: fixed `400 × 96` card with a 2-line auto-scrolling transcript
+//! - Live mode: fixed `450 × 96` card with a 2-line auto-scrolling transcript
 //!   area on top and the 9-bar reactive waveform centered at the bottom.
 //! - Minimal mode: compact centered waveform pill (`148 × 40`).
 //! - Waveform only — no redundant status labels beside the waveform (only
@@ -17,7 +17,7 @@ use crate::dbus_client::HudState;
 
 pub const PILL_MIN_WIDTH: i32 = 148;
 pub const PILL_MIN_HEIGHT: i32 = 40;
-pub const LIVE_CARD_WIDTH: i32 = 400;
+pub const LIVE_CARD_WIDTH: i32 = 450;
 pub const LIVE_CARD_HEIGHT: i32 = 96;
 const LIVE_TEXT_WIDTH: i32 = LIVE_CARD_WIDTH - 32;
 const LIVE_TEXT_HEIGHT: i32 = 46;

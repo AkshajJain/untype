@@ -710,8 +710,9 @@ impl TranscriptionManager {
         Ok(())
     }
 
-    /// Starts loading the model in the background unless it's loaded or
-    /// loading, and returns whether it did. Only a dictation sets
+    /// Starts loading the model in the background unless the currently selected
+    /// model is already loaded (and no reload is pending) or a load is already
+    /// running, and returns whether a load was started. Only a dictation sets
     /// `raise_notice`: file jobs and Settings report their own failures.
     pub fn initiate_model_load(&self, raise_notice: bool) -> bool {
         let mut is_loading = self.is_loading.lock().unwrap();
@@ -719,8 +720,15 @@ impl TranscriptionManager {
             return false;
         }
 
+        let selected = get_settings(&self.app_handle).selected_model;
         let reload_pending = self.reload_model_on_next_use.load(Ordering::Acquire);
-        if !reload_pending && self.is_model_loaded() {
+        let current = self.get_current_model();
+        if should_skip_model_load(
+            reload_pending,
+            self.is_model_loaded(),
+            current.as_deref(),
+            &selected,
+        ) {
             return false;
         }
 
@@ -1994,6 +2002,18 @@ pub fn get_available_accelerators(tm: &TranscriptionManager) -> AvailableAcceler
     }
 }
 
+fn should_skip_model_load(
+    reload_pending: bool,
+    is_loaded: bool,
+    current_model: Option<&str>,
+    selected_model: &str,
+) -> bool {
+    if selected_model.is_empty() {
+        return true;
+    }
+    !reload_pending && is_loaded && current_model == Some(selected_model)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2394,6 +2414,40 @@ mod tests {
             assert!(!echoes_vocabulary(speech, &words), "{speech}");
         }
         assert!(!echoes_vocabulary("Handy Qwen VRAM", &[]));
+    }
+
+    #[test]
+    fn initiate_model_load_reloads_when_selected_model_differs_from_loaded() {
+        // Nothing selected -> skip
+        assert!(should_skip_model_load(false, false, None, ""));
+        assert!(should_skip_model_load(false, true, Some("canary"), ""));
+
+        // Same model already loaded and no reload pending -> skip
+        assert!(should_skip_model_load(
+            false,
+            true,
+            Some("parakeet"),
+            "parakeet"
+        ));
+
+        // Different model selected while another model is loaded -> MUST reload!
+        assert!(!should_skip_model_load(
+            false,
+            true,
+            Some("canary"),
+            "parakeet"
+        ));
+
+        // Reload explicitly requested -> must reload even for same model
+        assert!(!should_skip_model_load(
+            true,
+            true,
+            Some("parakeet"),
+            "parakeet"
+        ));
+
+        // Nothing loaded -> must load
+        assert!(!should_skip_model_load(false, false, None, "parakeet"));
     }
 }
 
