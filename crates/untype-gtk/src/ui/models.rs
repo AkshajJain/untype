@@ -106,7 +106,7 @@ impl ModelsPage {
 
         let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let search_entry = gtk::SearchEntry::builder()
-            .placeholder_text("Search models or languages…")
+            .placeholder_text("Search models…")
             .hexpand(true)
             .build();
         toolbar.append(&search_entry);
@@ -149,7 +149,7 @@ impl ModelsPage {
         let table_clamp = adw::Clamp::builder()
             .maximum_size(CONTENT_MAX_WIDTH)
             .tightening_threshold(560)
-            .margin_top(4)
+            .margin_top(8)
             .margin_bottom(24)
             .margin_start(16)
             .margin_end(16)
@@ -353,7 +353,6 @@ impl ModelsPage {
                         if query.is_empty() {
                             return true;
                         }
-                        let langs = r.meta.supported_languages.join(" ");
                         let quants = r
                             .quant_options
                             .iter()
@@ -361,8 +360,8 @@ impl ModelsPage {
                             .collect::<Vec<_>>()
                             .join(" ");
                         let hay = format!(
-                            "{} {} {} {} {} {}",
-                            r.title, r.meta.description, r.group_id, r.target_model_id, langs, quants
+                            "{} {} {} {} {}",
+                            r.title, r.meta.description, r.group_id, r.target_model_id, quants
                         )
                         .to_lowercase();
                         query.split_whitespace().all(|tok| hay.contains(tok))

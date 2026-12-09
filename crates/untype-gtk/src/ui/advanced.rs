@@ -729,31 +729,31 @@ fn build_custom_words_group(ctx: &UiContext) -> adw::PreferencesGroup {
             }
 
             for word in words {
-                let inner = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-                inner.append(&gtk::Label::new(Some(&word)));
-                let close = gtk::Image::builder()
-                    .icon_name("window-close-symbolic")
-                    .pixel_size(12)
-                    .css_classes(["dim-label"])
+                let chip = gtk::Box::builder()
+                    .orientation(gtk::Orientation::Horizontal)
+                    .spacing(2)
+                    .valign(gtk::Align::Center)
+                    .css_classes(["untype-lang-chip"])
                     .build();
-                inner.append(&close);
+                chip.append(&gtk::Label::new(Some(&word)));
 
-                let btn = gtk::Button::builder()
-                    .child(&inner)
+                let x_btn = gtk::Button::builder()
+                    .icon_name("window-close-symbolic")
                     .tooltip_text(format!("Remove \"{word}\""))
-                    .css_classes(["pill", "untype-vocab-pill"])
+                    .css_classes(["flat", "untype-lang-chip-x"])
                     .build();
 
                 let c = ctx.core.clone();
                 let rb_ref = rebuild_self.clone();
                 let w = word.clone();
-                btn.connect_clicked(move |_| {
+                x_btn.connect_clicked(move |_| {
                     c.update_settings(|cfg| cfg.custom_words.retain(|x| x != &w));
                     if let Some(ref f) = *rb_ref.borrow() {
                         f();
                     }
                 });
-                wrap_box.append(&btn);
+                chip.append(&x_btn);
+                wrap_box.append(&chip);
             }
         })
     };

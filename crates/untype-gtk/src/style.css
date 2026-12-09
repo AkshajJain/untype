@@ -145,13 +145,7 @@ listbox.untype-model-list > row {
   color: color-mix(in srgb, currentColor 78%, transparent);
 }
 
-/* Compact padding on standard libadwaita .pill buttons inside AdwWrapBox */
-button.untype-vocab-pill {
-  min-height: 26px;
-  padding: 2px 10px;
-}
-
-/* Blue accent language chips in General -> Languages you speak */
+/* Blue accent removable chips (Languages you speak & Custom vocabulary) */
 .untype-lang-chip {
   padding: 2px 4px 2px 10px;
   border-radius: 999px;

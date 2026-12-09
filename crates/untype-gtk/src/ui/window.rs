@@ -55,14 +55,14 @@ const NAV_ITEMS: &[NavItem] = &[
         icon: "view-list-bullet-symbolic",
     },
     NavItem {
-        id: "post_processing",
-        title: "Post-Processing",
-        icon: "document-edit-symbolic",
-    },
-    NavItem {
         id: "advanced",
         title: "Advanced",
         icon: "preferences-system-symbolic",
+    },
+    NavItem {
+        id: "post_processing",
+        title: "Post-Processing",
+        icon: "document-edit-symbolic",
     },
     NavItem {
         id: "debug",
