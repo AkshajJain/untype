@@ -7,7 +7,7 @@ use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 use std::cell::RefCell;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use untype_core::audio_feedback::{play_test_sound, SoundType};
 use untype_core::audio_toolkit::audio::list_output_devices;
 use untype_core::catalog;
@@ -452,16 +452,16 @@ fn build_add_language_button(core: &untype_core::UntypeCore) -> gtk::MenuButton 
     );
 
     type PopCallback = Rc<dyn Fn()>;
-    let pop_slot: Rc<RefCell<Option<PopCallback>>> = Rc::new(RefCell::new(None));
+    type WeakPopCallback = Weak<dyn Fn()>;
+    let pop_slot: Rc<RefCell<Option<WeakPopCallback>>> = Rc::new(RefCell::new(None));
     let schedule_populate: PopCallback = {
-        let weak = Rc::downgrade(&pop_slot);
+        let slot = pop_slot.clone();
         Rc::new(move || {
-            let w = weak.clone();
+            let slot_c = slot.clone();
             glib::idle_add_local_once(move || {
-                if let Some(s) = w.upgrade() {
-                    if let Some(ref f) = *s.borrow() {
-                        f();
-                    }
+                let f = slot_c.borrow().as_ref().and_then(Weak::upgrade);
+                if let Some(f) = f {
+                    f();
                 }
             });
         })
@@ -568,7 +568,7 @@ fn build_add_language_button(core: &untype_core::UntypeCore) -> gtk::MenuButton 
             }
         })
     };
-    *pop_slot.borrow_mut() = Some(populate_fn.clone());
+    *pop_slot.borrow_mut() = Some(Rc::downgrade(&populate_fn));
 
     {
         let pf = populate_fn.clone();

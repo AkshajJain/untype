@@ -9,7 +9,7 @@ use libadwaita as adw;
 use libadwaita::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use untype_core::catalog::{self, GradeLetter};
 use untype_core::context::async_runtime;
 use untype_core::languages::language_name;
@@ -24,6 +24,7 @@ const DENSE_COL_GAP: i32 = 8;
 const MIN_MODEL_COL_WIDTH: i32 = 220;
 
 type RefreshCallback = Rc<dyn Fn()>;
+type WeakRefreshCallback = Weak<dyn Fn()>;
 
 /// Live widgets for an in-progress model download so progress events redraw
 /// the circular progress ring and subtitle without rebuilding the table.
@@ -191,16 +192,15 @@ impl ModelsPage {
             Rc::new(RefCell::new(HashMap::new()));
         let chosen_quants: Rc<RefCell<HashMap<String, String>>> =
             Rc::new(RefCell::new(HashMap::new()));
-        let refresh_slot: Rc<RefCell<Option<RefreshCallback>>> = Rc::new(RefCell::new(None));
+        let refresh_slot: Rc<RefCell<Option<WeakRefreshCallback>>> = Rc::new(RefCell::new(None));
         let schedule_refresh: RefreshCallback = {
-            let weak_slot = Rc::downgrade(&refresh_slot);
+            let slot = refresh_slot.clone();
             Rc::new(move || {
-                let weak = weak_slot.clone();
+                let slot_c = slot.clone();
                 glib::idle_add_local_once(move || {
-                    if let Some(slot) = weak.upgrade() {
-                        if let Some(ref f) = *slot.borrow() {
-                            f();
-                        }
+                    let f = slot_c.borrow().as_ref().and_then(Weak::upgrade);
+                    if let Some(f) = f {
+                        f();
                     }
                 });
             })
@@ -534,7 +534,7 @@ impl ModelsPage {
                 }
             })
         };
-        *refresh_slot.borrow_mut() = Some(refresh_fn.clone());
+        *refresh_slot.borrow_mut() = Some(Rc::downgrade(&refresh_fn));
 
         {
             let r = refresh_fn.clone();
